@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
@@ -62,7 +63,25 @@ func BeginLogin(ctx context.Context, wa *webauthn.WebAuthn) (*protocol.Credentia
 	return assertion, storeChallenge(ctx, flowLogin, nil, session, nil)
 }
 
-var errCounterRaced = errors.New("actions: sign count moved concurrently")
+var (
+	errCounterRaced = errors.New("actions: sign count moved concurrently")
+	errPasskeyGone  = errors.New("actions: passkey removed concurrently")
+	errUserInactive = errors.New("actions: user is no longer active")
+)
+
+// lockActiveUser reloads and locks the user row inside a transaction so concurrent suspension or
+// recovery cannot slip between off-transaction WebAuthn verification and the write commit.
+func lockActiveUser(ctx context.Context, userID int64) (models.User, error) {
+	current, err := model.Query[models.User]().LockForUpdate().Find(ctx, userID)
+	if err != nil {
+		return models.User{}, err
+	}
+	if current.Status != models.StatusActive || current.SuspendedAt != nil {
+		return models.User{}, errUserInactive
+	}
+
+	return current, nil
+}
 
 // FinishLogin verifies an assertion. Only active accounts can sign in, and a sign count that
 // does not move forward is treated as a cloned authenticator.
@@ -114,7 +133,14 @@ func FinishLogin(ctx context.Context, wa *webauthn.WebAuthn, src Source, body []
 		return models.User{}, ErrCloneDetected
 	}
 
+	var current models.User
 	err = db.Transaction(ctx, func(ctx context.Context) error {
+		var err error
+		current, err = lockActiveUser(ctx, loaded.User.ID)
+		if err != nil {
+			return err
+		}
+
 		return recordPasskeyUse(ctx, credential, stored, received)
 	})
 	switch {
@@ -122,13 +148,17 @@ func FinishLogin(ctx context.Context, wa *webauthn.WebAuthn, src Source, body []
 		cloneDetected(ctx, src, loaded.User, credential.ID, stored, received, true)
 
 		return models.User{}, ErrCloneDetected
+	case errors.Is(err, errPasskeyGone), errors.Is(err, errUserInactive), db.IsNotFound(err):
+		RecordOutside(ctx, Entry{Action: "passkey.login_failed", TargetType: "passkey", TargetID: "", Metadata: src.with(map[string]any{"error": err.Error()})})
+
+		return models.User{}, ErrSignInFailed
 	case err != nil:
 		return models.User{}, err
 	}
 
-	RecordOutside(ctx, Entry{Actor: &loaded.User.ID, Action: "passkey.login", TargetType: "user", TargetID: idString(loaded.User.ID), Metadata: src.with(nil)})
+	RecordOutside(ctx, Entry{Actor: &current.ID, Action: "passkey.login", TargetType: "user", TargetID: idString(current.ID), Metadata: src.with(nil)})
 
-	return loaded.User, nil
+	return current, nil
 }
 
 func storedSignCount(user *services.PasskeyUser, credentialID []byte) int64 {
@@ -154,9 +184,15 @@ func cloneDetected(ctx context.Context, src Source, user models.User, credential
 func recordPasskeyUse(ctx context.Context, credential *webauthn.Credential, stored, received int64) error {
 	now := time.Now().UTC()
 	if stored == 0 && received == 0 {
-		_, err := db.Exec(ctx, "update passkeys set last_used_at = ?, updated_at = ? where credential_id = ?", now, now, credential.ID)
+		res, err := db.Exec(ctx, "update passkeys set last_used_at = ?, updated_at = ? where credential_id = ?", now, now, credential.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errPasskeyGone
+		}
 
-		return err
+		return nil
 	}
 
 	raw, err := json.Marshal(credential)
@@ -234,12 +270,22 @@ func FinishAddPasskey(ctx context.Context, wa *webauthn.WebAuthn, src Source, us
 	}
 
 	return db.TransactionValue(ctx, func(ctx context.Context) (models.Passkey, error) {
-		passkey, err := storePasskey(ctx, user.ID, credential, data["name"])
+		current, err := lockActiveUser(ctx, user.ID)
+		if errors.Is(err, errUserInactive) || db.IsNotFound(err) {
+			return models.Passkey{}, auth.ErrUnauthenticated
+		}
+		if err != nil {
+			return models.Passkey{}, err
+		}
+		if current.AuthPassword() != user.AuthPassword() {
+			return models.Passkey{}, auth.ErrUnauthenticated
+		}
+		passkey, err := storePasskey(ctx, current.ID, credential, data["name"])
 		if err != nil {
 			return models.Passkey{}, err
 		}
 
-		return passkey, Record(ctx, Entry{Actor: &user.ID, Action: "passkey.added", TargetType: "passkey", TargetID: idString(passkey.ID), Metadata: src.with(map[string]any{"name": passkey.Name})})
+		return passkey, Record(ctx, Entry{Actor: &current.ID, Action: "passkey.added", TargetType: "passkey", TargetID: idString(passkey.ID), Metadata: src.with(map[string]any{"name": passkey.Name})})
 	})
 }
 
