@@ -92,7 +92,7 @@ While you explain, point at what you mean:
  "message": "Orders wait here until payment settles", "ttlSeconds": 120}
 ```
 
-`view` is `document`, `diagram`, `data` or `system`; `docId` is required for `document`.
+`view` is `document`, `diagram`, `data`, `system` or `tasks` (the Kanban board); `docId` is required for `document`.
 `ttlSeconds` defaults to 60 (max 600). Browsers with **Follow AI** on jump to the target; others
 see a banner. Highlights reach browsers served by the same web server, so use the HTTP endpoint
 when people should follow you live.

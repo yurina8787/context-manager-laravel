@@ -14,4 +14,6 @@ var All = []db.Migration{
 	{Name: "2026_12_12_000000_create_document_tables", Run: createDocumentTables},
 	{Name: "2026_12_12_000001_add_git_sync_columns_to_projects_table", Run: addGitSyncColumnsToProjectsTable},
 	{Name: "2026_12_13_000000_create_personal_access_tokens_table", Run: createPersonalAccessTokensTable},
+	{Name: "2026_12_14_000000_create_tasks_table", Run: createTasksTable},
+	{Name: "2026_12_14_000001_add_github_repo_to_projects_table", Run: addGitHubRepoToProjectsTable},
 }

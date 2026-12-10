@@ -559,7 +559,7 @@ type registeredRoute struct {
 func TestProtectedRoutesRequireAuthMiddleware(t *testing.T) {
 	root := repoRoot(t)
 	mustSee := map[string][]string{
-		"routes/web.go": {"/projects/{project}/focus-events", "/settings/tokens/{token}", "/admin/users", "/admin/projects", "/admin/projects/{project}/git-sync"},
+		"routes/web.go": {"/projects/{project}/focus-events", "/projects/{project}/tasks/{task}/position", "/projects/{project}/github-config", "/projects/{project}/github-sync", "/settings/tokens/{token}", "/admin/users", "/admin/projects", "/admin/projects/{project}/git-sync"},
 		"routes/api.go": {"/mcp", "/v1/projects", "/v1/projects/{project}/atlas", "/v1/projects/{project}/documents/{slug}"},
 	}
 

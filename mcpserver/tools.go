@@ -234,7 +234,7 @@ func presentSimulation(ctx context.Context, _ *mcp.CallToolRequest, in PresentSi
 
 type FocusHighlightInput struct {
 	Project    string   `json:"project" jsonschema:"the project's slug"`
-	View       string   `json:"view" jsonschema:"the tab to show: document, diagram, data (database ER) or system (system ER)"`
+	View       string   `json:"view" jsonschema:"the tab to show: document, diagram, data (database ER), system (system ER) or tasks (Kanban board)"`
 	DocID      string   `json:"docId,omitempty" jsonschema:"the document's slug; required for the document view"`
 	Targets    []string `json:"targets,omitempty" jsonschema:"nodes to outline, such as a state name, an ER table or column, or a heading"`
 	Message    string   `json:"message,omitempty" jsonschema:"a short explanation shown next to the highlight"`

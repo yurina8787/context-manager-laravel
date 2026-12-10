@@ -31,6 +31,8 @@ import (
 	"app/handlers/passkeyregistrations"
 	"app/handlers/passkeys"
 	"app/handlers/projectfocusevents"
+	"app/handlers/projectgithubconfigs"
+	"app/handlers/projectgithubsyncs"
 	"app/handlers/projectmembers"
 	"app/handlers/projects"
 	"app/handlers/projectsyncs"
@@ -38,6 +40,8 @@ import (
 	"app/handlers/simulationpromotions"
 	"app/handlers/simulationrawhtml"
 	"app/handlers/simulations"
+	"app/handlers/taskpositions"
+	"app/handlers/tasks"
 	"app/handlers/welcome"
 )
 
@@ -95,6 +99,14 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/projects/{project}/simulations/{simulation}/raw-html", simulationrawhtml.Show)
 		route.Delete("/projects/{project}/simulations/{simulation}", simulations.Destroy)
 		route.Post("/projects/{project}/simulations/{simulation}/promote", simulationpromotions.Store)
+
+		route.Get("/projects/{project}/tasks", tasks.Index)
+		route.Post("/projects/{project}/tasks", tasks.Store)
+		route.Patch("/projects/{project}/tasks/{task}", tasks.Update)
+		route.Delete("/projects/{project}/tasks/{task}", tasks.Destroy)
+		route.Patch("/projects/{project}/tasks/{task}/position", taskpositions.Update)
+		route.Patch("/projects/{project}/github-config", projectgithubconfigs.Update)
+		route.Post("/projects/{project}/github-sync", projectgithubsyncs.Store)
 
 		route.Post("/projects/{project}/sync", projectsyncs.Store)
 		route.Get("/projects/{project}/focus-events", projectfocusevents.Show)

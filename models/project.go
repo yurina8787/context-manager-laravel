@@ -19,6 +19,8 @@ type Project struct {
 	GitExportPath *string    `json:"-"`
 	GitBranch     *string    `json:"-"`
 	LastSyncedAt  *time.Time `json:"last_synced_at"`
+	// GitHubRepo is the public owner/repo slug whose issues and pull requests feed the task board.
+	GitHubRepo *string `json:"github_repo" db:"github_repo"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

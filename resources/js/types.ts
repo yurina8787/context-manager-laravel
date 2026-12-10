@@ -22,6 +22,7 @@ export type Project = {
     accent_color: string;
     archived_at?: string | null;
     last_synced_at?: string | null;
+    github_repo?: string | null;
 };
 
 export type ProjectSummary = Project & {
@@ -88,6 +89,34 @@ export type CommentRecord = {
     body: string;
     resolved_at: string | null;
     resolved_by_user_id: number | null;
+    created_by_user_id: number;
+    created_by_name: string;
+    updated_by_user_id: number;
+    updated_by_name: string;
+    created_at: string;
+    updated_at: string;
+};
+
+export type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'review' | 'done';
+
+export type TaskSource = 'manual' | 'github_issue' | 'github_pr';
+
+export type TaskRecord = {
+    id: number;
+    project_id: number;
+    title: string;
+    description: string;
+    status: TaskStatus;
+    source: TaskSource;
+    external_number: number | null;
+    external_url: string | null;
+    linked_doc_id: number | null;
+    linked_node: string | null;
+    assignee_user_id: number | null;
+    position: number;
+    linked_doc_slug: string | null;
+    linked_doc_title: string | null;
+    assignee_name: string | null;
     created_by_user_id: number;
     created_by_name: string;
     updated_by_user_id: number;
@@ -205,7 +234,7 @@ export type Disclosure = {
 export type FocusHighlightEvent = {
     projectSlug: string;
     docId: string;
-    view: 'document' | 'diagram' | 'data' | 'system';
+    view: 'document' | 'diagram' | 'data' | 'system' | 'tasks';
     targets: string[];
     message: string;
     ttlSeconds: number;
