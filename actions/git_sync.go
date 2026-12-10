@@ -148,14 +148,38 @@ func ExportProjectToDirectory(ctx context.Context, project *models.Project, targ
 		return ExportSummary{}, reject(http.StatusConflict, "git_export_path", "This directory is already managed by another project.")
 	}
 
+	prevManaged := make(map[string]bool, len(prevManifest.Files))
+	for _, name := range prevManifest.Files {
+		prevManaged[name] = true
+	}
+
+	// Pre-flight all target filenames before touching disk so an unexportable slug or a collision
+	// with a pre-existing unmanaged file fails atomically without partial writes.
+	exportTargets := make([]string, len(docs))
+	for i, doc := range docs {
+		name := doc.Slug + ".md"
+		if _, err := atlas.ValidateFilename(name); err != nil {
+			return ExportSummary{}, fmt.Errorf("document %d has an unexportable slug: %w", doc.ID, err)
+		}
+		target := filepath.Join(contextDir, name)
+		if err := rejectSymlink(target); err != nil {
+			return ExportSummary{}, err
+		}
+		if !prevManaged[name] {
+			if _, err := os.Lstat(target); err == nil {
+				return ExportSummary{}, reject(http.StatusConflict, "git_export_path", fmt.Sprintf("Refusing to overwrite unmanaged file %q.", name))
+			} else if !os.IsNotExist(err) {
+				return ExportSummary{}, err
+			}
+		}
+		exportTargets[i] = name
+	}
+
 	summary := ExportSummary{Directory: dir}
 	keep := make(map[string]bool, len(docs))
 	exportedFiles := make([]string, 0, len(docs))
-	for _, doc := range docs {
-		name := doc.Slug + ".md"
-		if _, err := atlas.ValidateFilename(name); err != nil {
-			return summary, fmt.Errorf("document %d has an unexportable slug: %w", doc.ID, err)
-		}
+	for i, doc := range docs {
+		name := exportTargets[i]
 		if err := writeFileAtomically(contextDir, name, atlas.SerializeDocument(atlasDocument(doc))); err != nil {
 			return summary, err
 		}
@@ -174,7 +198,7 @@ func ExportProjectToDirectory(ctx context.Context, project *models.Project, targ
 	if err := model.Update(ctx, project, db.Values{"last_synced_at": date.Now(ctx).UTC()}); err != nil {
 		return summary, err
 	}
-	commitExport(ctx, project, dir, &summary)
+	commitExport(ctx, project, dir, exportedFiles, &summary)
 
 	return summary, nil
 }
@@ -274,8 +298,10 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 // commitExport records the export in git when the directory is a repository, on its current
-// branch and only when the configured branch (if any) matches. A git problem never fails the export.
-func commitExport(ctx context.Context, project *models.Project, dir string, summary *ExportSummary) {
+// branch and only when the configured branch (if any) matches. Only manifest-managed files and the
+// manifest itself are staged and committed so user WIP files are never swept in. A git problem
+// never fails the export.
+func commitExport(ctx context.Context, project *models.Project, dir string, exportedFiles []string, summary *ExportSummary) {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 		return
 	}
@@ -293,12 +319,48 @@ func commitExport(ctx context.Context, project *models.Project, dir string, summ
 	}
 
 	subdir := filepath.ToSlash(exportSubdir)
-	if _, err := git(ctx, dir, "add", "-A", "--", subdir); err != nil {
+	existingPaths := make([]string, 0, len(exportedFiles)+1)
+	existingPaths = append(existingPaths, subdir+"/"+exportManifestFile)
+	for _, name := range exportedFiles {
+		existingPaths = append(existingPaths, subdir+"/"+name)
+	}
+
+	if _, err := git(ctx, dir, append([]string{"add", "--"}, existingPaths...)...); err != nil {
 		summary.GitNote = err.Error()
 
 		return
 	}
-	changed, err := git(ctx, dir, "status", "--porcelain", "--", subdir)
+
+	managedPaths := append([]string(nil), existingPaths...)
+	if len(summary.Removed) > 0 {
+		removedPaths := make([]string, 0, len(summary.Removed))
+		for _, name := range summary.Removed {
+			removedPaths = append(removedPaths, subdir+"/"+name)
+		}
+		// Only stage deletions for paths tracked in git; git add fails on missing untracked pathspecs.
+		trackedRaw, err := git(ctx, dir, append([]string{"ls-files", "--"}, removedPaths...)...)
+		if err != nil {
+			summary.GitNote = err.Error()
+
+			return
+		}
+		var trackedRemoved []string
+		for _, line := range strings.Split(trackedRaw, "\n") {
+			if p := strings.TrimSpace(line); p != "" {
+				trackedRemoved = append(trackedRemoved, p)
+			}
+		}
+		if len(trackedRemoved) > 0 {
+			if _, err := git(ctx, dir, append([]string{"add", "-A", "--"}, trackedRemoved...)...); err != nil {
+				summary.GitNote = err.Error()
+
+				return
+			}
+			managedPaths = append(managedPaths, trackedRemoved...)
+		}
+	}
+
+	changed, err := git(ctx, dir, append([]string{"status", "--porcelain", "--"}, managedPaths...)...)
 	if err != nil || changed == "" {
 		if err != nil {
 			summary.GitNote = err.Error()
@@ -311,7 +373,8 @@ func commitExport(ctx context.Context, project *models.Project, dir string, summ
 	if email, _ := git(ctx, dir, "config", "user.email"); email == "" {
 		args = append(args, "-c", "user.name=Context Atlas", "-c", "user.email=context-atlas@localhost")
 	}
-	args = append(args, "commit", "--no-verify", "-m", "docs(context): sync "+project.Slug, "--", subdir)
+	args = append(args, "commit", "--no-verify", "-m", "docs(context): sync "+project.Slug, "--")
+	args = append(args, managedPaths...)
 	if _, err := git(ctx, dir, args...); err != nil {
 		summary.GitNote = err.Error()
 

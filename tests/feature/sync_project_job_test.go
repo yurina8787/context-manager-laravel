@@ -18,7 +18,7 @@ import (
 	"app/tests"
 )
 
-func (w workspace) exportTo(t *testing.T, dir string) {
+func (w *workspace) exportTo(t *testing.T, dir string) {
 	t.Helper()
 	exec(t, w.client, "update projects set git_export_path = ? where id = ?", dir, w.project.ID)
 	w.project.GitExportPath = &dir
@@ -260,5 +260,105 @@ func TestSyncDoesNotCommitOnAnotherBranchThanConfigured(t *testing.T) {
 	}
 	if _, ok := readExport(t, dir)["checkout-flow.md"]; !ok {
 		t.Fatal("the files should still be exported")
+	}
+}
+
+func TestExportRefusesToOverwritePreExistingUnmanagedMarkdown(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	dir := t.TempDir()
+	w.exportTo(t, dir)
+
+	contextDir := filepath.Join(dir, "docs", "context")
+	if err := os.MkdirAll(contextDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	handAuthored := "# Hand-authored spec\nDo not clobber me.\n"
+	if err := os.WriteFile(filepath.Join(contextDir, "checkout-flow.md"), []byte(handAuthored), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w.createDoc(t, "other-doc", nil)
+	w.createDoc(t, "checkout-flow", nil)
+
+	if _, err := actions.ExportProjectToDirectory(client.Context(), &w.project, dir); webStatus(err) != 409 {
+		t.Fatalf("colliding unmanaged file: err=%v, want 409", err)
+	}
+
+	files := readExport(t, dir)
+	if files["checkout-flow.md"] != handAuthored {
+		t.Fatalf("pre-existing unmanaged file was modified: %q", files["checkout-flow.md"])
+	}
+	if _, ok := files["other-doc.md"]; ok {
+		t.Error("pre-flight collision check should fail atomically before writing other documents")
+	}
+	if _, ok := files[".context-atlas-export.json"]; ok {
+		t.Error("manifest should not be written after a pre-flight collision")
+	}
+}
+
+func TestSyncCommitsOnlyManifestManagedFilesAndLeavesUserWIPUntouched(t *testing.T) {
+	if _, err := osexec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		out, err := osexec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-q")
+	runGit("config", "user.name", "Test Author")
+	runGit("config", "user.email", "test@example.com")
+
+	// Stage an unrelated user file outside docs/context and place an untracked WIP file inside docs/context.
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("user wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	contextDir := filepath.Join(dir, "docs", "context")
+	if err := os.MkdirAll(contextDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(contextDir, "my-wip-notes.md"), []byte("do not commit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w.exportTo(t, dir)
+	doc := w.createDoc(t, "checkout-flow", nil)
+	client.Attempt(jobs.SyncProject{ProjectID: w.project.ID}).AssertSucceeded()
+
+	committed := runGit("show", "--pretty=", "--name-only", "HEAD")
+	if strings.Contains(committed, "my-wip-notes.md") || strings.Contains(committed, "README.md") {
+		t.Fatalf("sync commit swept non-managed user files:\n%s", committed)
+	}
+	if !strings.Contains(committed, "docs/context/checkout-flow.md") || !strings.Contains(committed, "docs/context/.context-atlas-export.json") {
+		t.Fatalf("sync commit missing exported files:\n%s", committed)
+	}
+	status := runGit("status", "--porcelain")
+	if !strings.Contains(status, "A  README.md") {
+		t.Fatalf("unrelated staged README.md was disturbed:\n%s", status)
+	}
+	if !strings.Contains(status, "?? docs/context/my-wip-notes.md") {
+		t.Fatalf("untracked user WIP file was disturbed:\n%s", status)
+	}
+
+	// Deleting the formal doc commits ONLY its removal + manifest update, still leaving WIP untouched.
+	if err := actions.DeleteDocument(client.Context(), &w.editor, &w.project, &doc); err != nil {
+		t.Fatal(err)
+	}
+	client.Attempt(jobs.SyncProject{ProjectID: w.project.ID}).AssertSucceeded()
+	delCommit := runGit("show", "--pretty=", "--name-status", "HEAD")
+	if strings.Contains(delCommit, "my-wip-notes.md") || strings.Contains(delCommit, "README.md") {
+		t.Fatalf("delete sync commit swept user files:\n%s", delCommit)
+	}
+	if !strings.Contains(delCommit, "D\tdocs/context/checkout-flow.md") {
+		t.Fatalf("delete sync commit did not record removal:\n%s", delCommit)
 	}
 }
