@@ -3,15 +3,92 @@ package routes
 import (
 	"net/http"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/adminauditlogs"
+	"app/handlers/admininvitationresends"
+	"app/handlers/admininvitations"
+	"app/handlers/adminpasskeyrecoveries"
+	"app/handlers/adminsettings"
+	"app/handlers/adminusers"
+	"app/handlers/passkeychallenges"
+	"app/handlers/passkeyloginchallenges"
+	"app/handlers/passkeylogins"
+	"app/handlers/passkeyrecoveries"
+	"app/handlers/passkeyrecoverychallenges"
+	"app/handlers/passkeyregistrationchallenges"
+	"app/handlers/passkeyregistrations"
+	"app/handlers/passkeys"
+	"app/handlers/projectmembers"
+	"app/handlers/projects"
+	"app/handlers/sessions"
 	"app/handlers/welcome"
 )
 
+// throttle gives a group of ceremony routes a request budget of its own for each client.
+func throttle(bucket string, perMinute int) web.Middleware {
+	return middleware.ThrottlePerMinute(perMinute).WithBucket(bucket)
+}
+
 func Web(route *routing.Router, cfg *config.Config) {
 	route.Get("/", welcome.Show)
+
+	route.Middleware(auth.RedirectIfAuthenticated{}).Get("/login", passkeylogins.Create).Name("login")
+	route.Get("/register", passkeyregistrations.Create).Name("register")
+	route.Get("/recover", passkeyrecoveries.Create).Name("recover")
+
+	route.Middleware(throttle("passkey-login", 20)).Group(func(route *routing.Router) {
+		route.Post("/passkeys/login/challenge", passkeyloginchallenges.Store)
+		route.Post("/passkeys/login/verify", passkeylogins.Store)
+	})
+	route.Middleware(throttle("passkey-register", 10)).Group(func(route *routing.Router) {
+		route.Post("/passkeys/register/challenge", passkeyregistrationchallenges.Store)
+		route.Post("/passkeys/register/verify", passkeyregistrations.Store)
+	})
+	route.Middleware(throttle("passkey-recover", 10)).Group(func(route *routing.Router) {
+		route.Post("/passkeys/recover/challenge", passkeyrecoverychallenges.Store)
+		route.Post("/passkeys/recover/verify", passkeyrecoveries.Store)
+	})
+
+	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
+		route.Post("/logout", sessions.Destroy)
+
+		route.Get("/projects", projects.Index).Name("dashboard")
+		route.Post("/projects", projects.Store)
+		route.Get("/projects/{project}", projects.Show)
+		route.Patch("/projects/{project}", projects.Update)
+		route.Post("/projects/{project}/members", projectmembers.Store)
+		route.Patch("/projects/{project}/members/{member}", projectmembers.Update)
+		route.Delete("/projects/{project}/members/{member}", projectmembers.Destroy)
+
+		route.Get("/settings/passkeys", passkeys.Index)
+		route.Middleware(throttle("passkey-add", 20)).Group(func(route *routing.Router) {
+			route.Post("/settings/passkeys/challenge", passkeychallenges.Store)
+			route.Post("/settings/passkeys", passkeys.Store)
+		})
+		route.Patch("/settings/passkeys/{passkey}", passkeys.Update)
+		route.Delete("/settings/passkeys/{passkey}", passkeys.Destroy)
+
+		route.Prefix("/admin").Middleware(throttle("admin", 120)).Group(func(route *routing.Router) {
+			route.Get("/settings", adminsettings.Edit)
+			route.Patch("/settings", adminsettings.Update)
+
+			route.Get("/invitations", admininvitations.Index)
+			route.Post("/invitations", admininvitations.Store)
+			route.Delete("/invitations/{invitation}", admininvitations.Destroy)
+			route.Post("/invitations/{invitation}/resend", admininvitationresends.Store)
+
+			route.Get("/users", adminusers.Index)
+			route.Patch("/users/{user}", adminusers.Update)
+			route.Post("/users/{user}/passkey-recovery", adminpasskeyrecoveries.Store)
+
+			route.Get("/audit-logs", adminauditlogs.Index)
+		})
+	})
 
 	route.Fallback(func(*web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)

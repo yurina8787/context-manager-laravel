@@ -8,13 +8,26 @@ import (
 	"go.laravel.com/auth"
 )
 
+const (
+	RoleAdmin  = "admin"
+	RoleMember = "member"
+
+	StatusActive    = "active"
+	StatusPending   = "pending"
+	StatusSuspended = "suspended"
+)
+
 type User struct {
 	ID              int64      `json:"id"`
 	Name            string     `json:"name"`
 	Email           string     `json:"email"`
 	EmailVerifiedAt *time.Time `json:"email_verified_at"`
-	Password        string     `json:"-"`
+	Password        *string    `json:"-"`
 	RememberToken   *string    `json:"-"`
+	SystemRole      string     `json:"system_role" db:",default"`
+	Status          string     `json:"status" db:",default"`
+	WebAuthnHandle  *string    `json:"-" db:"webauthn_handle"`
+	SuspendedAt     *time.Time `json:"suspended_at"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
@@ -23,8 +36,13 @@ func (u User) AuthIdentifier() string {
 	return strconv.FormatInt(u.ID, 10)
 }
 
+// AuthPassword is empty for every account: sign-in is by passkey only.
 func (u User) AuthPassword() string {
-	return u.Password
+	if u.Password == nil {
+		return ""
+	}
+
+	return *u.Password
 }
 
 func (u User) AuthRememberToken() string {
