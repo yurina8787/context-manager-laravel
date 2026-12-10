@@ -41,7 +41,17 @@ func validateGitHubRepo(repo string) error {
 	return nil
 }
 
+func equalStringPtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+
+	return *a == *b
+}
+
 // ConfigureProjectGitHubRepo sets or, given an empty repo, clears the repository that feeds the board.
+// Changing or clearing the repository removes previously synced GitHub cards so another repository's
+// issue numbers never overwrite existing cards or inherit their links and assignees.
 func ConfigureProjectGitHubRepo(ctx context.Context, actor *models.User, project *models.Project, repo string) error {
 	if err := authorize(ctx, actor, policies.ConfigureGitHubSync(project)); err != nil {
 		return err
@@ -56,14 +66,45 @@ func ConfigureProjectGitHubRepo(ctx context.Context, actor *models.User, project
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		if err := model.Update(ctx, project, db.Values{"github_repo": repoPtr}); err != nil {
+		locked, err := lockProjectBoard(ctx, project.ID)
+		if err != nil {
 			return err
 		}
-		project.GitHubRepo = repoPtr
+
+		cleared := 0
+		if !equalStringPtr(locked.GitHubRepo, repoPtr) {
+			stale, err := model.Query[models.Task]().
+				Where("project_id", "=", project.ID).
+				WhereIn("source", []string{models.TaskSourceGitHubIssue, models.TaskSourceGitHubPR}).
+				LockForUpdate().
+				Get(ctx)
+			if err != nil {
+				return err
+			}
+			emptied := map[string]bool{}
+			for i := range stale {
+				emptied[stale[i].Status] = true
+				if err := model.Delete(ctx, &stale[i]); err != nil {
+					return err
+				}
+				cleared++
+			}
+			for status := range emptied {
+				if err := compactColumn(ctx, project.ID, status); err != nil {
+					return err
+				}
+			}
+		}
+
+		if err := model.Update(ctx, &locked, db.Values{"github_repo": repoPtr}); err != nil {
+			return err
+		}
+		locked.GitHubRepo = repoPtr
+		*project = locked
 
 		return Record(ctx, Entry{
 			Actor: &actor.ID, Action: "project.github_repo_configured", TargetType: "project", TargetID: idString(project.ID),
-			Metadata: map[string]any{"github_repo": repo},
+			Metadata: map[string]any{"github_repo": repo, "cleared_github_tasks": cleared},
 		})
 	})
 }
@@ -100,6 +141,10 @@ type SyncGitHubTasksJob struct {
 
 func (SyncGitHubTasksJob) JobName() string { return "projects.github_tasks_sync" }
 
+func (SyncGitHubTasksJob) JobOptions() queue.Options {
+	return queue.Options{Timeout: 2 * time.Minute}
+}
+
 func (j SyncGitHubTasksJob) Handle(ctx context.Context) error {
 	project, err := model.Find[models.Project](ctx, j.ProjectID)
 	if db.IsNotFound(err) {
@@ -125,6 +170,9 @@ func (j SyncGitHubTasksJob) Handle(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if summary.Aborted {
+		return nil
+	}
 
 	return Record(ctx, Entry{
 		Actor: actorOf(j.ActorUserID), Action: "project.github_synced", TargetType: "project", TargetID: idString(project.ID),
@@ -136,6 +184,11 @@ func (j SyncGitHubTasksJob) Handle(ctx context.Context) error {
 type GitHubSyncSummary struct {
 	Created int
 	Updated int
+	Aborted bool
+}
+
+type githubRepoMeta struct {
+	Private *bool `json:"private"`
 }
 
 type githubItem struct {
@@ -185,21 +238,42 @@ func truncateRunes(s string, n int) string {
 }
 
 // fetchGitHubItems reads every issue and pull request of the repository, up to githubMaxPages pages.
+// When the shared server GITHUB_TOKEN is configured, it verifies the repository is public before
+// fetching issues so project owners cannot read private repositories via the server token.
 func fetchGitHubItems(ctx context.Context, repo string) ([]githubItem, error) {
 	if err := validateGitHubRepo(repo); err != nil {
 		return nil, err
 	}
 	owner, name, _ := strings.Cut(repo, "/")
 
-	client := httpclient.URLParameters("owner", owner, "repo", name).
+	baseClient := httpclient.URLParameters("owner", owner, "repo", name).
 		Accept("application/vnd.github+json").
 		UserAgent("context-atlas").
-		Timeout(20*time.Second).
+		Timeout(20 * time.Second)
+	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
+		baseClient = baseClient.Token(token)
+		metaRes, err := baseClient.Get(ctx, "https://api.github.com/repos/{owner}/{repo}")
+		if err != nil {
+			return nil, err
+		}
+		if httpclient.PermanentStatus(metaRes.Status) {
+			return nil, reject(http.StatusUnprocessableEntity, "github_repo", fmt.Sprintf("GitHub repository %s is not available as a public repository.", repo))
+		}
+		if err := metaRes.EnsureSuccessful(); err != nil {
+			return nil, err
+		}
+		meta, err := metaRes.JSON[githubRepoMeta]()
+		if err != nil {
+			return nil, err
+		}
+		if meta.Private == nil || *meta.Private {
+			return nil, reject(http.StatusUnprocessableEntity, "github_repo", fmt.Sprintf("GitHub repository %s is not available as a public repository.", repo))
+		}
+	}
+
+	client := baseClient.
 		QueryParam("state", "all").
 		QueryParam("per_page", strconv.Itoa(githubPerPage))
-	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
-		client = client.Token(token)
-	}
 
 	var items []githubItem
 	for page := 1; page <= githubMaxPages; page++ {
@@ -246,14 +320,19 @@ func SyncProjectGitHubTasks(ctx context.Context, actorUserID int64, project *mod
 		return GitHubSyncSummary{}, err
 	}
 
-	items, err := fetchGitHubItems(ctx, *project.GitHubRepo)
+	requestedRepo := *project.GitHubRepo
+	items, err := fetchGitHubItems(ctx, requestedRepo)
 	if err != nil {
 		return GitHubSyncSummary{}, err
 	}
 
 	return db.TransactionValue(ctx, func(ctx context.Context) (GitHubSyncSummary, error) {
-		if err := lockProjectBoard(ctx, project.ID); err != nil {
+		locked, err := lockProjectBoard(ctx, project.ID)
+		if err != nil {
 			return GitHubSyncSummary{}, err
+		}
+		if locked.GitHubRepo == nil || *locked.GitHubRepo != requestedRepo {
+			return GitHubSyncSummary{Aborted: true}, nil
 		}
 		existing, err := model.Query[models.Task]().
 			Where("project_id", "=", project.ID).
@@ -326,16 +405,21 @@ func SyncProjectGitHubTasks(ctx context.Context, actorUserID int64, project *mod
 				continue
 			}
 
-			values := db.Values{
-				"title": title, "description": description, "external_url": item.externalURL(),
-				"updated_by_user_id": by.UserID, "updated_by_name": by.Name, "updated_at": by.At,
-			}
+			externalURL := item.externalURL()
 			status := task.Status
 			switch {
 			case item.closed() && task.Status != models.TaskStatusDone:
 				status = models.TaskStatusDone
 			case !item.closed() && task.Status == models.TaskStatusDone:
 				status = item.openStatus()
+			}
+			if task.Title == title && task.Description == description && equalStringPtr(task.ExternalURL, externalURL) && status == task.Status {
+				continue
+			}
+
+			values := db.Values{
+				"title": title, "description": description, "external_url": externalURL,
+				"updated_by_user_id": by.UserID, "updated_by_name": by.Name, "updated_at": by.At,
 			}
 			if status != task.Status {
 				position, err := nextPosition(status)

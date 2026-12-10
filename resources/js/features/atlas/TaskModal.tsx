@@ -103,6 +103,12 @@ export default function TaskModal({
                 </div>
 
                 <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+                    {editingTask && editingTask.source !== 'manual' && (
+                        <p className="rounded-md border border-[var(--ui-border)] bg-[var(--ui-muted)] px-3 py-2 text-xs text-[var(--ui-muted-fg)]">
+                            GitHub 同期カードのタイトル・説明は次回の同期で GitHub
+                            の最新内容に更新されます（列・担当者・関連ドキュメント／ノードは保持されます）。
+                        </p>
+                    )}
                     <div>
                         <label htmlFor="task-title" className={labelClass}>
                             タイトル (必須)

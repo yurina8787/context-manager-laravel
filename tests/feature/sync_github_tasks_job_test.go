@@ -133,7 +133,8 @@ func TestTheGitHubSyncIsIdempotentAndKeepsTheBoardPeopleArranged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(audits) != 3 || audits[0].Metadata.V["created"] != float64(4) || audits[2].Metadata.V["created"] != float64(0) || audits[2].Metadata.V["updated"] != float64(4) {
+	if len(audits) != 3 || audits[0].Metadata.V["created"] != float64(4) || audits[1].Metadata.V["updated"] != float64(3) ||
+		audits[2].Metadata.V["created"] != float64(0) || audits[2].Metadata.V["updated"] != float64(0) {
 		t.Fatalf("sync audit entries: %+v", audits)
 	}
 }
@@ -148,16 +149,106 @@ func TestTheGitHubSyncSendsTheConfiguredTokenAndSkipsUnsafeLinks(t *testing.T) {
 	unsafe["html_url"] = "javascript:alert(1)"
 	unsafe["body"] = nil
 	github := httpclienttest.New(client).
-		Respond("api.github.com/*", httpclienttest.JSON([]map[string]any{unsafe})).
+		Respond("api.github.com/repos/acme/atlas", httpclienttest.JSON(map[string]any{"private": false})).
+		Respond("api.github.com/repos/acme/atlas/issues*", httpclienttest.JSON([]map[string]any{unsafe})).
 		PreventStrayRequests()
 
 	client.Attempt(jobs.SyncGitHubTasks{ProjectID: w.project.ID, ActorUserID: w.owner.ID}).AssertSucceeded()
 	github.AssertSent(func(req *httpclienttest.Request) bool { return req.HasHeader("Authorization", "Bearer ghp_test") })
+	github.AssertSentCount(2)
 
 	task := w.githubTask(t, models.TaskSourceGitHubIssue, 9)
 	if task.ExternalURL != nil || task.Description != "" || len([]rune(task.Title)) != 200 {
 		t.Fatalf("unsafe item stored as %+v", task)
 	}
+}
+
+func TestTheGitHubSyncRefusesPrivateRepositoriesEvenWithAToken(t *testing.T) {
+	client := tests.New(t)
+	t.Setenv("GITHUB_TOKEN", "ghp_secret_org_token")
+	w := newWorkspace(t, client)
+	w.useGitHubRepo(t, "acme/private-repo")
+
+	github := httpclienttest.New(client).
+		Respond("api.github.com/repos/acme/private-repo", httpclienttest.JSON(map[string]any{"private": true})).
+		PreventStrayRequests()
+
+	client.Attempt(jobs.SyncGitHubTasks{ProjectID: w.project.ID, ActorUserID: w.owner.ID}).AssertSucceeded()
+	github.AssertSentCount(1)
+	client.AssertDatabaseCount("tasks", 0)
+	client.AssertDatabaseHas("audit_logs", db.Values{"action": "project.github_sync_failed", "target_id": itoa(w.project.ID)})
+	client.AssertDatabaseMissing("audit_logs", db.Values{"action": "project.github_synced"})
+}
+
+func TestChangingOrClearingGitHubRepoPurgesOldSyncedCardsAndKeepsManualTasks(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	w.useGitHubRepo(t, "acme/repo-a")
+	doc := w.createDoc(t, "billing", nil)
+
+	manual, err := actions.CreateTask(client.Context(), &w.editor, &w.project, actions.TaskInput{
+		Title: "Manual task stays", Status: models.TaskStatusTodo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	httpclienttest.New(client).
+		Respond("api.github.com/repos/acme/repo-a/issues*", httpclienttest.JSON([]map[string]any{
+			githubIssue(12, "Repo A issue", "open"),
+		})).
+		Respond("api.github.com/repos/acme/repo-b/issues*", httpclienttest.JSON([]map[string]any{
+			{
+				"number": 12, "title": "Repo B issue", "body": "Body B", "state": "open",
+				"html_url": "https://github.com/acme/repo-b/issues/12",
+			},
+		})).
+		PreventStrayRequests()
+
+	sync := jobs.SyncGitHubTasks{ProjectID: w.project.ID, ActorUserID: w.owner.ID}
+	client.Attempt(sync).AssertSucceeded()
+	issueA := w.githubTask(t, models.TaskSourceGitHubIssue, 12)
+	if err := actions.UpdateTask(client.Context(), &w.editor, &w.project, &issueA, actions.TaskInput{
+		Title: issueA.Title, Status: models.TaskStatusInProgress, LinkedDocID: &doc.ID, AssigneeUserID: &w.viewer.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switching to repo-b purges repo-a's GitHub card and leaves the manual task intact.
+	w.useGitHubRepo(t, "acme/repo-b")
+	client.AssertDatabaseCount("tasks", 1)
+	if titles := w.column(t, models.TaskStatusTodo); len(titles) != 1 || titles[0] != manual.Title {
+		t.Fatalf("manual task lost or uncompacted: %v", titles)
+	}
+
+	// Syncing repo-b creates a fresh card without inheriting repo-a's links or assignee.
+	client.Attempt(sync).AssertSucceeded()
+	issueB := w.githubTask(t, models.TaskSourceGitHubIssue, 12)
+	if issueB.Title != "Repo B issue" || issueB.LinkedDocID != nil || issueB.AssigneeUserID != nil || issueB.Status != models.TaskStatusTodo {
+		t.Fatalf("repo-b card inherited stale state: %+v", issueB)
+	}
+
+	// Clearing the repo removes GitHub cards again while preserving manual tasks.
+	w.useGitHubRepo(t, "")
+	client.AssertDatabaseCount("tasks", 1)
+}
+
+func TestSyncAbortsWhenRepoChangesDuringFetch(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	w.useGitHubRepo(t, "acme/repo-a")
+
+	httpclienttest.New(client).
+		Respond("api.github.com/repos/acme/repo-a/issues*", httpclienttest.AnswerFunc(func(*httpclienttest.Request) httpclienttest.Answer {
+			// Simulate the project owner switching repositories while the HTTP request is in flight.
+			w.useGitHubRepo(t, "acme/repo-b")
+			return httpclienttest.JSON([]map[string]any{githubIssue(1, "Stale Repo A issue", "open")})
+		})).
+		PreventStrayRequests()
+
+	client.Attempt(jobs.SyncGitHubTasks{ProjectID: w.project.ID, ActorUserID: w.owner.ID}).AssertSucceeded()
+	client.AssertDatabaseCount("tasks", 0)
+	client.AssertDatabaseMissing("audit_logs", db.Values{"action": "project.github_synced"})
 }
 
 func TestARefusedGitHubSyncIsRecordedNotRetried(t *testing.T) {

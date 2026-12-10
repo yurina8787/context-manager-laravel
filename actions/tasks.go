@@ -178,9 +178,8 @@ func taskViews(ctx context.Context, tasks []models.Task) ([]TaskView, error) {
 
 // lockProjectBoard serializes Kanban board mutations for one project so concurrent column moves,
 // creates, deletes, and GitHub syncs never deadlock on PostgreSQL row locks.
-func lockProjectBoard(ctx context.Context, projectID int64) error {
-	_, err := model.Query[models.Project]().LockForUpdate().Find(ctx, projectID)
-	return err
+func lockProjectBoard(ctx context.Context, projectID int64) (models.Project, error) {
+	return model.Query[models.Project]().LockForUpdate().Find(ctx, projectID)
 }
 
 // lockColumn returns the ids of a column's tasks in board order, locked for the caller's transaction.
@@ -245,7 +244,7 @@ func CreateTask(ctx context.Context, actor *models.User, project *models.Project
 	}
 
 	return db.TransactionValue(ctx, func(ctx context.Context) (models.Task, error) {
-		if err := lockProjectBoard(ctx, project.ID); err != nil {
+		if _, err := lockProjectBoard(ctx, project.ID); err != nil {
 			return models.Task{}, err
 		}
 		if _, err := lockColumn(ctx, project.ID, input.Status); err != nil {
@@ -292,7 +291,7 @@ func UpdateTask(ctx context.Context, actor *models.User, project *models.Project
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		if err := lockProjectBoard(ctx, project.ID); err != nil {
+		if _, err := lockProjectBoard(ctx, project.ID); err != nil {
 			return err
 		}
 		current, err := lockTask(ctx, project, task)
@@ -343,7 +342,7 @@ func MoveTaskPosition(ctx context.Context, actor *models.User, project *models.P
 	}
 
 	err := db.Transaction(ctx, func(ctx context.Context) error {
-		if err := lockProjectBoard(ctx, project.ID); err != nil {
+		if _, err := lockProjectBoard(ctx, project.ID); err != nil {
 			return err
 		}
 		current, err := lockTask(ctx, project, task)
@@ -405,7 +404,7 @@ func DeleteTask(ctx context.Context, actor *models.User, project *models.Project
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		if err := lockProjectBoard(ctx, project.ID); err != nil {
+		if _, err := lockProjectBoard(ctx, project.ID); err != nil {
 			return err
 		}
 		current, err := lockTask(ctx, project, task)

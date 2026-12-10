@@ -106,7 +106,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Delete("/projects/{project}/tasks/{task}", tasks.Destroy)
 		route.Patch("/projects/{project}/tasks/{task}/position", taskpositions.Update)
 		route.Patch("/projects/{project}/github-config", projectgithubconfigs.Update)
-		route.Post("/projects/{project}/github-sync", projectgithubsyncs.Store)
+		route.Middleware(throttle("github-sync", 6)).Post("/projects/{project}/github-sync", projectgithubsyncs.Store)
 
 		route.Post("/projects/{project}/sync", projectsyncs.Store)
 		route.Get("/projects/{project}/focus-events", projectfocusevents.Show)
