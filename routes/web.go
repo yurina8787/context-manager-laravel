@@ -13,6 +13,8 @@ import (
 	"app/handlers/admininvitationresends"
 	"app/handlers/admininvitations"
 	"app/handlers/adminpasskeyrecoveries"
+	"app/handlers/adminprojects"
+	"app/handlers/adminprojectsync"
 	"app/handlers/adminsettings"
 	"app/handlers/adminusers"
 	"app/handlers/documentcommentresolutions"
@@ -103,6 +105,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Delete("/settings/passkeys/{passkey}", passkeys.Destroy)
 
 		route.Prefix("/admin").Middleware(throttle("admin", 120)).Group(func(route *routing.Router) {
+			route.Get("/projects", adminprojects.Index)
+			route.Patch("/projects/{project}/git-sync", adminprojectsync.Update)
+
 			route.Get("/settings", adminsettings.Edit)
 			route.Patch("/settings", adminsettings.Update)
 

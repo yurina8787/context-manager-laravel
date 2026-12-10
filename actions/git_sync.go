@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -57,19 +58,21 @@ func exportDirectory(dir string) (string, error) {
 	}
 
 	cleaned := filepath.Clean(dir)
-	if root := strings.TrimSpace(os.Getenv("GIT_EXPORT_ROOT")); root != "" {
-		cleanRoot, err := resolveExistingPath(filepath.Clean(root))
-		if err != nil {
-			return "", reject(http.StatusUnprocessableEntity, "git_export_path", "Configured GIT_EXPORT_ROOT is invalid.")
-		}
-		resolvedTarget, err := resolveExistingPath(cleaned)
-		if err != nil {
-			return "", reject(http.StatusUnprocessableEntity, "git_export_path", "The git export path could not be resolved.")
-		}
-		rel, err := filepath.Rel(cleanRoot, resolvedTarget)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return "", reject(http.StatusUnprocessableEntity, "git_export_path", "The git export path must be inside GIT_EXPORT_ROOT.")
-		}
+	root := strings.TrimSpace(os.Getenv("GIT_EXPORT_ROOT"))
+	if root == "" {
+		return "", reject(http.StatusUnprocessableEntity, "git_export_path", "GIT_EXPORT_ROOT must be configured on the server before enabling git sync.")
+	}
+	cleanRoot, err := resolveExistingPath(filepath.Clean(root))
+	if err != nil {
+		return "", reject(http.StatusUnprocessableEntity, "git_export_path", "Configured GIT_EXPORT_ROOT is invalid.")
+	}
+	resolvedTarget, err := resolveExistingPath(cleaned)
+	if err != nil {
+		return "", reject(http.StatusUnprocessableEntity, "git_export_path", "The git export path could not be resolved.")
+	}
+	rel, err := filepath.Rel(cleanRoot, resolvedTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", reject(http.StatusUnprocessableEntity, "git_export_path", "The git export path must be inside GIT_EXPORT_ROOT.")
 	}
 
 	return cleaned, nil
@@ -432,6 +435,87 @@ func actorOf(id int64) *int64 {
 	}
 
 	return &id
+}
+
+var gitBranchPattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// GitExportRootConfigured reports whether the server has configured an allowlisted export root.
+func GitExportRootConfigured() bool {
+	return strings.TrimSpace(os.Getenv("GIT_EXPORT_ROOT")) != ""
+}
+
+type GitSyncConfigInput struct {
+	GitExportPath string
+	GitBranch     string
+}
+
+func validateGitBranch(branch string) error {
+	if branch == "" {
+		return nil
+	}
+	if len(branch) > 200 ||
+		!gitBranchPattern.MatchString(branch) ||
+		strings.HasPrefix(branch, "-") ||
+		strings.HasPrefix(branch, "/") ||
+		strings.HasPrefix(branch, ".") ||
+		strings.HasSuffix(branch, "/") ||
+		strings.HasSuffix(branch, ".") ||
+		strings.HasSuffix(branch, ".lock") ||
+		strings.Contains(branch, "..") ||
+		strings.Contains(branch, "//") ||
+		strings.Contains(branch, "@{") {
+		return reject(http.StatusUnprocessableEntity, "git_branch", "Use a valid git branch name.")
+	}
+
+	return nil
+}
+
+// ConfigureProjectGitSync sets or clears a project's git export directory and branch.
+// Only administrators may configure it, and non-empty paths require GIT_EXPORT_ROOT.
+func ConfigureProjectGitSync(ctx context.Context, actor *models.User, project *models.Project, input GitSyncConfigInput) error {
+	if err := authorize(ctx, actor, policies.ManageProjects()); err != nil {
+		return err
+	}
+
+	rawPath := strings.TrimSpace(input.GitExportPath)
+	branch := strings.TrimSpace(input.GitBranch)
+
+	var pathPtr *string
+	if rawPath != "" {
+		if !GitExportRootConfigured() {
+			return reject(http.StatusUnprocessableEntity, "git_export_path", "GIT_EXPORT_ROOT must be configured on the server before enabling git sync.")
+		}
+		cleaned, err := exportDirectory(rawPath)
+		if err != nil {
+			return err
+		}
+		if err := rejectSymlink(cleaned); err != nil {
+			return err
+		}
+		pathPtr = &cleaned
+	}
+
+	if err := validateGitBranch(branch); err != nil {
+		return err
+	}
+	var branchPtr *string
+	if branch != "" {
+		branchPtr = &branch
+	}
+
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		values := db.Values{"git_export_path": pathPtr, "git_branch": branchPtr}
+		if err := model.Update(ctx, project, values); err != nil {
+			return err
+		}
+		project.GitExportPath = pathPtr
+		project.GitBranch = branchPtr
+
+		return Record(ctx, Entry{
+			Actor: &actor.ID, Action: "project.git_sync_configured", TargetType: "project", TargetID: idString(project.ID),
+			Metadata: map[string]any{"configured": pathPtr != nil, "git_branch": branch},
+		})
+	})
 }
 
 // RequestProjectSync queues an export of the project to its configured git directory.

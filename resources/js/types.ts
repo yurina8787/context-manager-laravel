@@ -20,6 +20,176 @@ export type Project = {
     name: string;
     description: string | null;
     accent_color: string;
+    archived_at?: string | null;
+    last_synced_at?: string | null;
+};
+
+export type ProjectSummary = Project & {
+    role: string;
+};
+
+export type AdminProject = Project & {
+    git_export_path: string | null;
+    git_branch: string | null;
+};
+
+export type ProjectMember = {
+    id: number;
+    user_id: number;
+    name: string;
+    email: string;
+    role: string;
+};
+
+export type DocumentRecord = {
+    id: number;
+    project_id: number;
+    slug: string;
+    title: string;
+    summary: string;
+    category: string;
+    status: string;
+    format: 'markdown' | 'html';
+    tags: string[] | null;
+    evidence: string[] | null;
+    body: string;
+    created_by_user_id: number;
+    created_by_name: string;
+    updated_by_user_id: number;
+    updated_by_name: string;
+    created_at: string;
+    updated_at: string;
+};
+
+export type SimulationRecord = {
+    id: number;
+    project_id: number;
+    slug: string;
+    title: string;
+    summary: string;
+    format: 'markdown' | 'html';
+    body: string;
+    expires_at: string;
+    promoted_document_id: number | null;
+    promoted_at: string | null;
+    created_by_user_id: number;
+    created_by_name: string;
+    updated_by_user_id: number;
+    updated_by_name: string;
+    created_at: string;
+    updated_at: string;
+};
+
+export type CommentRecord = {
+    id: number;
+    project_id: number;
+    document_id: number;
+    anchor_node: string | null;
+    body: string;
+    resolved_at: string | null;
+    resolved_by_user_id: number | null;
+    created_by_user_id: number;
+    created_by_name: string;
+    updated_by_user_id: number;
+    updated_by_name: string;
+    created_at: string;
+    updated_at: string;
+};
+
+export type EntityField = {
+    name: string;
+    logicalName?: string;
+    type?: string;
+    key?: string;
+    nullable: boolean;
+    references?: string;
+    description?: string;
+};
+
+export type EntityRelation = {
+    to: string;
+    label?: string;
+    cardinality?: string;
+};
+
+export type PositionedEntity = {
+    name: string;
+    kind: 'table' | 'view' | 'service' | 'stream';
+    layer: 'data' | 'system';
+    logicalName?: string;
+    summary?: string;
+    docId: string;
+    fields: EntityField[];
+    relations: EntityRelation[];
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    column: number;
+    row: number;
+};
+
+export type AtlasEdge = {
+    id: string;
+    from: string;
+    to: string;
+    label: string;
+    cardinality?: string;
+    broken: boolean;
+    crossLayer: boolean;
+    fromLayer?: 'data' | 'system';
+    toLayer?: 'data' | 'system';
+    fromDocId: string;
+    toDocId?: string;
+};
+
+export type AtlasLayerGraph = {
+    layer: 'data' | 'system';
+    entities: PositionedEntity[];
+    edges: AtlasEdge[];
+    canvas: { width: number; height: number };
+};
+
+export type AtlasDiagnostic = {
+    kind: string;
+    severity: 'warning' | 'error';
+    message: string;
+    docId?: string;
+    target?: string;
+};
+
+export type AtlasDocument = {
+    id: string;
+    title: string;
+    summary?: string;
+    category: string;
+    status: string;
+    format: string;
+    tags: string[];
+    evidence: string[];
+    body: string;
+    wikiLinks: string[];
+};
+
+export type AtlasGraph = {
+    entities: PositionedEntity[];
+    edges: AtlasEdge[];
+    layers: {
+        data: AtlasLayerGraph;
+        system: AtlasLayerGraph;
+    };
+    backlinksByDoc: Record<string, string[]>;
+    connectedDocIds: Record<string, string[]>;
+    diagnostics: AtlasDiagnostic[];
+    canvas: { width: number; height: number };
+};
+
+export type AtlasSnapshot = {
+    project: { id: number; slug: string; name: string; accentColor?: string };
+    documents: AtlasDocument[];
+    atlas: AtlasGraph;
+    warnings: AtlasDiagnostic[];
+    generatedAt: string;
 };
 
 // What an administrator sees once after issuing an invitation or recovery link.

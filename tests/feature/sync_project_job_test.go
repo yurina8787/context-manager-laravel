@@ -20,6 +20,9 @@ import (
 
 func (w *workspace) exportTo(t *testing.T, dir string) {
 	t.Helper()
+	if filepath.IsAbs(dir) {
+		t.Setenv("GIT_EXPORT_ROOT", dir)
+	}
 	exec(t, w.client, "update projects set git_export_path = ? where id = ?", dir, w.project.ID)
 	w.project.GitExportPath = &dir
 }
@@ -170,6 +173,7 @@ func TestTheExportPathIsValidated(t *testing.T) {
 	w := newWorkspace(t, client)
 	w.createDoc(t, "checkout-flow", nil)
 	base := t.TempDir()
+	t.Setenv("GIT_EXPORT_ROOT", base)
 
 	for _, dir := range []string{"", "relative/path", "../escape", base + "/../escape", "./docs"} {
 		if _, err := actions.ExportProjectToDirectory(client.Context(), &w.project, dir); err == nil {

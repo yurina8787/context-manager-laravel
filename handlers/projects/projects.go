@@ -1,6 +1,8 @@
 package projects
 
 import (
+	"strings"
+
 	"go.laravel.com/auth"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
@@ -32,13 +34,12 @@ type summary struct {
 	Role string `json:"role"`
 }
 
-// Index lists the projects the user may see: all of them for an administrator, otherwise their own.
-func Index(r *web.Request) *web.Response {
+func accessibleProjects(r *web.Request) ([]summary, error) {
 	user := models.CurrentUser(r)
 
 	memberships, err := model.Query[models.ProjectMember]().Where("user_id", "=", user.ID).Get(r)
 	if err != nil {
-		return web.Fail(err)
+		return nil, err
 	}
 	roles := make(map[int64]string, len(memberships))
 	ids := make([]int64, 0, len(memberships))
@@ -49,7 +50,7 @@ func Index(r *web.Request) *web.Response {
 
 	query := model.Query[models.Project]().OrderBy("name")
 	if all, err := auth.Can(r, policies.ViewAllProjects()); err != nil {
-		return web.Fail(err)
+		return nil, err
 	} else if !all {
 		if len(ids) == 0 {
 			query = query.Where("id", "=", 0)
@@ -59,7 +60,7 @@ func Index(r *web.Request) *web.Response {
 	}
 	found, err := query.Get(r)
 	if err != nil {
-		return web.Fail(err)
+		return nil, err
 	}
 
 	projects := make([]summary, 0, len(found))
@@ -69,6 +70,16 @@ func Index(r *web.Request) *web.Response {
 			role = "admin"
 		}
 		projects = append(projects, summary{Project: project, Role: role})
+	}
+
+	return projects, nil
+}
+
+// Index lists the projects the user may see: all of them for an administrator, otherwise their own.
+func Index(r *web.Request) *web.Response {
+	projects, err := accessibleProjects(r)
+	if err != nil {
+		return web.Fail(err)
 	}
 
 	canCreate, err := auth.Can(r, policies.CreateProject())
@@ -113,6 +124,29 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	user := models.CurrentUser(r)
+	projectsList, err := accessibleProjects(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	docs, err := actions.ListProjectDocuments(r, user, &project)
+	if err != nil {
+		return actions.Respond(err)
+	}
+	if docs == nil {
+		docs = []models.Document{}
+	}
+	snapshot, err := actions.BuildProjectAtlas(r, user, &project)
+	if err != nil {
+		return actions.Respond(err)
+	}
+	sims, err := actions.ListActiveSimulations(r, user, &project)
+	if err != nil {
+		return actions.Respond(err)
+	}
+	if sims == nil {
+		sims = []models.Simulation{}
+	}
 	members, err := membersOf(r, project)
 	if err != nil {
 		return web.Fail(err)
@@ -120,16 +154,30 @@ func Show(r *web.Request) *web.Response {
 
 	can := map[string]bool{}
 	for name, ability := range map[string]auth.Ability[models.User]{
-		"manage":        policies.ManageProject(&project),
-		"manageMembers": policies.ManageProjectMembers(&project),
-		"editContent":   policies.EditProjectContent(&project),
+		"manage":            policies.ManageProject(&project),
+		"manageMembers":     policies.ManageProjectMembers(&project),
+		"editContent":       policies.EditProjectContent(&project),
+		"promoteSimulation": policies.PromoteSimulation(&project),
+		"syncGit":           policies.SyncProject(&project),
+		"admin":             policies.ManageSettings(),
 	} {
 		if can[name], err = auth.Can(r, ability); err != nil {
 			return web.Fail(err)
 		}
 	}
 
-	return inertia.Render("Projects/Show", inertia.Props{"project": project, "members": members, "can": can})
+	hasGitSync := project.GitExportPath != nil && strings.TrimSpace(*project.GitExportPath) != ""
+
+	return inertia.Render("Projects/Show", inertia.Props{
+		"project":     project,
+		"projects":    projectsList,
+		"documents":   docs,
+		"atlas":       snapshot,
+		"simulations": sims,
+		"members":     members,
+		"can":         can,
+		"hasGitSync":  hasGitSync,
+	})
 }
 
 func membersOf(r *web.Request, project models.Project) ([]memberView, error) {
