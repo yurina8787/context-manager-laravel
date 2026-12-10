@@ -17,6 +17,7 @@ import (
 	"app/jobs"
 	"app/listeners"
 	"app/models"
+	"app/policies"
 	"app/resources"
 	"app/routes"
 	"app/services"
@@ -31,6 +32,7 @@ func Options() laravel.Options {
 			Health:   "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			m.Web.Append(FrameSources{})
 			m.Web.Append(auth.Session[models.User]{})
 
 			m.Web.Append(inertia.Middleware{
@@ -39,6 +41,8 @@ func Options() laravel.Options {
 			})
 		},
 		Views: resources.Views,
+
+		Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 
 		Drivers:    []db.Driver{postgres.Driver, sqlite.Driver},
 		Migrations: migrations.All,
@@ -55,8 +59,15 @@ func Options() laravel.Options {
 }
 
 func share(r *web.Request) (inertia.Props, error) {
+	isAdmin, err := auth.Can(r, policies.ManageUsers())
+	if err != nil {
+		return nil, err
+	}
+
 	return inertia.Props{
-		"name":   config.From(r).App.Name,
-		"status": r.Session().Get("status"),
+		"name":                   config.From(r).App.Name,
+		"status":                 r.Session().Get("status"),
+		"auth.user":              models.CurrentUser(r),
+		"auth.permissions.admin": isAdmin,
 	}, nil
 }
