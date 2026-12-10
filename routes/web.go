@@ -15,6 +15,10 @@ import (
 	"app/handlers/adminpasskeyrecoveries"
 	"app/handlers/adminsettings"
 	"app/handlers/adminusers"
+	"app/handlers/documentcommentresolutions"
+	"app/handlers/documentcomments"
+	"app/handlers/documentrawhtml"
+	"app/handlers/documents"
 	"app/handlers/passkeychallenges"
 	"app/handlers/passkeyloginchallenges"
 	"app/handlers/passkeylogins"
@@ -25,7 +29,10 @@ import (
 	"app/handlers/passkeys"
 	"app/handlers/projectmembers"
 	"app/handlers/projects"
+	"app/handlers/projectsyncs"
 	"app/handlers/sessions"
+	"app/handlers/simulationpromotions"
+	"app/handlers/simulations"
 	"app/handlers/welcome"
 )
 
@@ -64,6 +71,26 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/projects/{project}/members", projectmembers.Store)
 		route.Patch("/projects/{project}/members/{member}", projectmembers.Update)
 		route.Delete("/projects/{project}/members/{member}", projectmembers.Destroy)
+
+		route.Get("/projects/{project}/docs", documents.Index)
+		route.Post("/projects/{project}/docs", documents.Store)
+		route.Get("/projects/{project}/docs/{slug}", documents.Show)
+		route.Delete("/projects/{project}/docs/{slug}", documents.Destroy)
+		route.Get("/projects/{project}/docs/{slug}/raw-html", documentrawhtml.Show)
+
+		route.Get("/projects/{project}/docs/{slug}/comments", documentcomments.Index)
+		route.Post("/projects/{project}/docs/{slug}/comments", documentcomments.Store)
+		route.Patch("/projects/{project}/docs/{slug}/comments/{comment}", documentcomments.Update)
+		route.Delete("/projects/{project}/docs/{slug}/comments/{comment}", documentcomments.Destroy)
+		route.Post("/projects/{project}/docs/{slug}/comments/{comment}/resolve", documentcommentresolutions.Store)
+
+		route.Get("/projects/{project}/simulations", simulations.Index)
+		route.Post("/projects/{project}/simulations", simulations.Store)
+		route.Get("/projects/{project}/simulations/{simulation}", simulations.Show)
+		route.Delete("/projects/{project}/simulations/{simulation}", simulations.Destroy)
+		route.Post("/projects/{project}/simulations/{simulation}/promote", simulationpromotions.Store)
+
+		route.Post("/projects/{project}/sync", projectsyncs.Store)
 
 		route.Get("/settings/passkeys", passkeys.Index)
 		route.Middleware(throttle("passkey-add", 20)).Group(func(route *routing.Router) {

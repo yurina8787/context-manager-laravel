@@ -15,8 +15,13 @@ type Project struct {
 	Description *string    `json:"description"`
 	AccentColor string     `json:"accent_color"`
 	ArchivedAt  *time.Time `json:"archived_at"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+
+	GitExportPath *string    `json:"git_export_path"`
+	GitBranch     *string    `json:"git_branch"`
+	LastSyncedAt  *time.Time `json:"last_synced_at"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type ProjectMember struct {

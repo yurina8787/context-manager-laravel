@@ -15,7 +15,8 @@ const frameSourcesPolicy = "frame-src 'self' about:"
 
 func (FrameSources) Handle(r *web.Request, next web.Next) *web.Response {
 	res := next(r)
-	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") {
+	// A response that sets its own policy, such as the sandboxed raw-html page, keeps exactly that one.
+	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") && res.Header.Get("Content-Security-Policy") == "" {
 		res.Header.Add("Content-Security-Policy", frameSourcesPolicy)
 	}
 
