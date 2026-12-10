@@ -545,7 +545,7 @@ Laravel for Go シングルバイナリ構成では、**`internal/atlas` の Go 
   3. スパイクでは `r.Session().Pull` で単一リクエスト消費を確認したが、クロスモデルレビュー（Opus 5.5）の指摘を受け、本番 Phase 1 では **`webauthn_challenges` DB テーブル＋条件付き `DELETE ... WHERE id = ? AND expires_at > ?`（`RowsAffected == 1`）** で同一 Cookie 並行送信および `0/0` 同期パスキーのリプレイまで構造的に遮断する。併せて `services.New` 起動時に `SESSION_DRIVER=cookie` を拒否し、`database` / `redis` を必須化する。拒否イベントの監査ログはトランザクションロールバックで消えないよう `db.Outside` で記録する。
   4. `auth.Login` は内部でセッション ID を再生成する。フロントエンドは Inertia v3 の `useHttp` で JSON ceremony を呼び（`403`/`409` は `HttpResponseError` の `error.response.data` を解釈）、成功後に `router.visit` で遷移する。
   5. CDP には `WebAuthn.setSignCount` が存在しないため、クローン検知 E2E は `getCredentials` → `removeCredential` → `addCredential`（低 `signCount` 指定）で再現する。
-  6. 初期スキャフォールドの `users.password` は `NOT NULL` のため、Phase 1 のマイグレーションで nullable 化または不要列整理を行う。なお PostgreSQL 実機での `RefreshDatabase`・同時更新パリティは CI / PostgreSQL 環境（`DATABASE_URL=postgres://... go test -race ./...`）で必ず追加検証する。
+  6. 初期スキャフォールドの `users.password` は `NOT NULL` のため、Phase 1 のマイグレーションで nullable 化または不要列整理を行う。PostgreSQL 14.25 実機での `RefreshDatabase`・招待同時消費レースパリティも下記のリモート検証で通過を確認済み。
 
 #### 論点 2: MCP 接続トポロジー比較（`./app mcp` stdio vs `POST /api/mcp` Streamable HTTP + Bearer PAT）
 - **使用 SDK**: 公式 `github.com/modelcontextprotocol/go-sdk v1.9.1`。両トポロジーで同一の `authguard` → `policies/` → `actions/` を共有実行し、`go test -race ./...` 全 PASS。
@@ -611,6 +611,23 @@ Laravel for Go シングルバイナリ構成では、**`internal/atlas` の Go 
   4. FK `references` と明示 `relations` の重複排除＋未宣言 FK（`DocumentFile.doc_id -> ContextDocument.id`）の補完を行う。
   5. `layers.data` は相互循環を含む（入次数 0 ノードが存在しない）ため、レイアウト順位計算は循環安全なアルゴリズムを採用する。
   6. 既存コーパス互換として `format` 省略時は `markdown`、ステータスは `deprecated` も受理する。
+
+#### 補足実測: リモート Linux（PostgreSQL 14.25 + Clean-room Docker Playwright/CDP）パリティ検証
+Devin リモート環境（Ubuntu 22.04 / Go 1.27.5 / PostgreSQL 14.25 / Node 24.22.3 / Playwright 1.65.2 / Chromium 159.0.8154.6）でローカル環境に無い PostgreSQL 実機パリティとクリーン Docker コンテナ上のヘッドレス CDP WebAuthn 再現性を実測し、全項目 PASS を確認しました。
+
+- **SQLite / PostgreSQL 14.25 パリティ検証**:
+  - ベースライン（PostgreSQL `RefreshDatabase`）: `DATABASE_URL=postgres://postgres@127.0.0.1/laravel go test -race ./...` → **PASS** (`1.342s`)
+  - 16 goroutine 招待同時消費レース（`UPDATE invitations SET used_at = ?, used_by_user_id = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`）:
+    - SQLite (file-backed WAL): **PASS** (`0.10s`, winner = 1, `SQLITE_BUSY` 0 件)
+    - PostgreSQL 14.25: **PASS** (`0.21s`, winner = 1, deadlock / dialect / timestamp エラー 0 件)
+  - `app_settings` (text)、`passkeys` (`[]byte` credential ID, `sign_count` default `0`)、およびトランザクション内 DDL マイグレーションが両 dialect で正常往復。
+  - **Phase 1 向け DB 移植性規約**:
+    1. `?` プレースホルダーは必ず Laravel の `db.Exec` / `db.Select` 経由で使用する（PG で `$1, $2` へ自動変換。生 `database/sql` へ降りない）。
+    2. 時刻比較は必ず `time.Time` をバインドする（ドライバが UTC + マイクロ秒精度を統一するため文字列比較・ローカル時刻を使わない）。
+    3. 複数コネクション競合テストは `laraveltest.RefreshDatabase`（単一テストトランザクション維持）や `sqlite::memory:` ではなく、`db.Open` で独立した一時 DB（SQLite ファイル / PG 一時 DB）を開いて検証する。
+- **Clean-room Docker ヘッドレス Playwright + CDP WebAuthn 検証**:
+  - `node:24-bookworm-slim`（`DISPLAY` 未設定・Xvfb なし・`launchArgs: []`・`--no-sandbox` 不要）で `npm ci && npx playwright install --with-deps chromium` → `WebAuthn.enable` / `addVirtualAuthenticator`（`ctap2`/`internal`）による登録・認証 assertion が **PASS**。
+  - **CI 構築規約**: Playwright は `devDependencies` にバージョン固定し、`chromium.launch({ headless: true })` で実行する。テスト URL は必ず `http://localhost:<port>` を使用する（`http://127.0.0.1:<port>` は WebAuthn で `SecurityError: This is an invalid domain` になることを実測確認）。
 
 ---
 
