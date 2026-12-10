@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -80,8 +81,14 @@ var factFields = []struct{ prefix, field string }{
 	{"evidence", "evidence"},
 }
 
+// MaxDocumentBodyChars caps document and simulation bodies consistently across web, REST, and MCP.
+const MaxDocumentBodyChars = 1_000_000
+
 // validateFact refuses anything that is not a sourced, factual document.
 func validateFact(input DocumentInput) error {
+	if utf8.RuneCountInString(input.Body) > MaxDocumentBodyChars {
+		return reject(http.StatusUnprocessableEntity, "body", "The body must not be greater than 1000000 characters.")
+	}
 	errs := atlas.ValidateFactDocument(atlas.Document{
 		ID: input.Slug, Title: input.Title, Category: input.Category, Status: input.Status,
 		Format: input.Format, Evidence: input.Evidence,

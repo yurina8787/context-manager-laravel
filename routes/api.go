@@ -19,7 +19,8 @@ func API(route *routing.Router, cfg *config.Config) {
 	route.Get("/version", version)
 
 	// Personal access tokens are the only way in: these routes never read a session cookie.
-	route.Middleware(middleware.ThrottlePerMinute(120).WithBucket("api"), auth.Via(authguard.APIToken), authguard.AttachPAT{}).Group(func(route *routing.Router) {
+	// Throttle runs after auth.Via so rate limits are keyed per authenticated user, not shared per IP.
+	route.Middleware(auth.Via(authguard.APIToken), authguard.AttachPAT{}, middleware.ThrottlePerMinute(120).WithBucket("api")).Group(func(route *routing.Router) {
 		route.Handle("POST /mcp", mcp.Handler())
 
 		route.Get("/v1/projects", apiprojects.Index)

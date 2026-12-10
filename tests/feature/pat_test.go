@@ -226,3 +226,42 @@ func TestTheAPIIgnoresSessionCookies(t *testing.T) {
 	browser.PutJSON("/api/v1/projects/any/documents/any", map[string]any{"evidence": []string{"file:x"}}).AssertUnauthorized()
 	browser.DeleteJSON("/api/v1/projects/any/documents/any").AssertUnauthorized()
 }
+
+func TestAPIRateLimitsAreScopedPerUserNotSharedByIP(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	editorToken, _ := issuePAT(t, client, &w.editor, "editor-bot", allScopes)
+	viewerToken, _ := issuePAT(t, client, &w.viewer, "viewer-bot", allScopes)
+
+	// Invalid tokens from the same IP must not exhaust an authenticated user's rate limit.
+	for range 125 {
+		bearer(client, "ctxm_00000000_00000000000000000000000000000000").GetJSON("/api/v1/projects").AssertUnauthorized()
+	}
+	bearer(client, editorToken).GetJSON("/api/v1/projects").AssertOK()
+
+	// Exhausting editor's 120/min budget from the same IP must not throttle viewer.
+	for range 119 {
+		bearer(client, editorToken).GetJSON("/api/v1/projects").AssertOK()
+	}
+	bearer(client, editorToken).GetJSON("/api/v1/projects").AssertStatus(429)
+	bearer(client, viewerToken).GetJSON("/api/v1/projects").AssertOK()
+}
+
+func TestRESTAndMCPEnforceSameDocumentBodyLimitAsWeb(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	token, _ := issuePAT(t, client, &w.editor, "writer", allScopes)
+	oversized := strings.Repeat("a", actions.MaxDocumentBodyChars+1)
+
+	bearer(client, token).PutJSON("/api/v1/projects/"+w.project.Slug+"/documents/too-big", map[string]any{
+		"title": "Too big", "category": "spec", "status": "active", "evidence": []string{"file:big.go"}, "body": oversized,
+	}).AssertInvalid("body")
+
+	session := connectMCP(t, client, token)
+	mustFail(t, session, "context_upsert_document", upsertArgs(w.project.Slug, "too-big", map[string]any{"body": oversized}), "422")
+	mustFail(t, session, "context_present_simulation", map[string]any{
+		"project": w.project.Slug, "slug": "too-big-sim", "title": "Too big", "body": oversized,
+	}, "422")
+	client.AssertDatabaseEmpty("documents")
+	client.AssertDatabaseEmpty("ephemeral_simulations")
+}
