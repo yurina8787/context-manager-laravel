@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
@@ -230,4 +231,42 @@ func RemoveProjectMember(ctx context.Context, actor *models.User, project *model
 			Metadata: map[string]any{"user_id": current.UserID, "role": current.Role},
 		})
 	})
+}
+
+var errProjectNotFound = reject(http.StatusNotFound, "", "That project does not exist.")
+
+// ListViewableProjects lists every project for an administrator and a member's own projects otherwise.
+func ListViewableProjects(ctx context.Context, actor *models.User) ([]models.Project, error) {
+	if err := authorize(ctx, actor, policies.ListProjects()); err != nil {
+		return nil, err
+	}
+	query := model.Query[models.Project]().OrderBy("name")
+	if all, err := auth.Allows(ctx, actor, policies.ViewAllProjects()); err != nil {
+		return nil, err
+	} else if !all {
+		ids, err := model.Query[models.ProjectMember]().Where("user_id", "=", actor.ID).Pluck[int64](ctx, "project_id")
+		if err != nil || len(ids) == 0 {
+			return []models.Project{}, err
+		}
+		query = query.WhereIn("id", ids)
+	}
+
+	return query.Get(ctx)
+}
+
+// FindProject returns the project with the slug when the actor may see it. Otherwise it is a 404,
+// whether or not the project exists.
+func FindProject(ctx context.Context, actor *models.User, slug string) (models.Project, error) {
+	project, err := model.Query[models.Project]().Where("slug", "=", slug).First(ctx)
+	if db.IsNotFound(err) {
+		return models.Project{}, errProjectNotFound
+	}
+	if err != nil {
+		return models.Project{}, err
+	}
+	if err := authorize(ctx, actor, policies.ViewProject(&project)); err != nil {
+		return models.Project{}, err
+	}
+
+	return project, nil
 }

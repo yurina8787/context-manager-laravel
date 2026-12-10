@@ -5,6 +5,7 @@ interface MermaidDiagramProps {
     code: string;
     title?: string;
     selectedNode?: string | null;
+    highlightedTargets?: string[];
     onSelectNode?: (nodeLabel: string) => void;
     compact?: boolean;
 }
@@ -18,6 +19,7 @@ function ensureMermaidInit() {
     mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
+        secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'themeCSS', 'fontFamily'],
         theme: 'neutral',
         flowchart: { htmlLabels: false },
     });
@@ -52,7 +54,21 @@ function sanitizeSvgTree(root: Element): void {
     }
 }
 
-function mountSvgSafely(container: HTMLElement, svgText: string, onSelectNode?: (label: string) => void): void {
+function matchesTargetLabel(label: string, target: string): boolean {
+    const lowerLabel = label.toLowerCase();
+    if (lowerLabel === target) {
+        return true;
+    }
+    const tokens = lowerLabel.split(/[\s:()[\]{},./_-]+/).filter(Boolean);
+    return tokens.includes(target);
+}
+
+function mountSvgSafely(
+    container: HTMLElement,
+    svgText: string,
+    onSelectNode?: (label: string) => void,
+    highlightedTargets: string[] = [],
+): void {
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgText, 'image/svg+xml');
     const svg = doc.documentElement;
@@ -64,13 +80,18 @@ function mountSvgSafely(container: HTMLElement, svgText: string, onSelectNode?: 
     imported.style.maxWidth = '100%';
     imported.style.height = 'auto';
 
-    if (onSelectNode) {
-        const clickable = imported.querySelectorAll('g.node, g.statediagram-state, g.cluster, g.actor');
-        for (const group of Array.from(clickable)) {
+    const normalizedTargets = highlightedTargets.map((t) => t.trim().toLowerCase()).filter(Boolean);
+    const interactive = imported.querySelectorAll('g.node, g.statediagram-state, g.cluster, g.actor');
+    for (const group of Array.from(interactive)) {
+        const label = group.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+        if (label && normalizedTargets.some((target) => matchesTargetLabel(label, target))) {
+            group.setAttribute('data-ai-highlighted', 'true');
+            (group as SVGElement).style.filter = 'drop-shadow(0 0 6px var(--project-accent))';
+        }
+        if (onSelectNode) {
             (group as SVGElement).style.cursor = 'pointer';
             group.addEventListener('click', (ev) => {
                 ev.stopPropagation();
-                const label = group.textContent?.replace(/\s+/g, ' ').trim();
                 if (label) {
                     onSelectNode(label);
                 }
@@ -85,6 +106,7 @@ export default function MermaidDiagram({
     code,
     title,
     selectedNode,
+    highlightedTargets = [],
     onSelectNode,
     compact = false,
 }: MermaidDiagramProps) {
@@ -125,27 +147,39 @@ export default function MermaidDiagram({
         };
     }, [code, rawId]);
 
+    const targetsKey = highlightedTargets.join('\u0000');
+
     useEffect(() => {
         if (!svgMarkup || !containerRef.current) {
             return;
         }
         try {
-            mountSvgSafely(containerRef.current, svgMarkup, (label) => onSelectNodeRef.current?.(label));
+            mountSvgSafely(
+                containerRef.current,
+                svgMarkup,
+                (label) => onSelectNodeRef.current?.(label),
+                highlightedTargets,
+            );
         } catch (err) {
             setError(err instanceof Error ? err.message : 'SVG 表示に失敗しました。');
         }
-    }, [svgMarkup]);
+    }, [svgMarkup, targetsKey]);
 
     useEffect(() => {
         if (!fullscreen || !svgMarkup || !modalContainerRef.current) {
             return;
         }
         try {
-            mountSvgSafely(modalContainerRef.current, svgMarkup, (label) => onSelectNodeRef.current?.(label));
+            mountSvgSafely(
+                modalContainerRef.current,
+                svgMarkup,
+                (label) => onSelectNodeRef.current?.(label),
+                highlightedTargets,
+            );
         } catch {
             // Error already surfaced on main view.
         }
-    }, [fullscreen, svgMarkup]);
+    }, [fullscreen, svgMarkup, targetsKey]);
 
     const firstLine = code.trim().split('\n')[0] ?? 'Mermaid';
     const heading = title || `図表: ${firstLine}`;

@@ -13,7 +13,8 @@ import (
 )
 
 type Services struct {
-	WebAuthn *webauthn.WebAuthn
+	WebAuthn    *webauthn.WebAuthn
+	FocusBroker *FocusBroker
 }
 
 func New(env *config.Env, app *laravel.App) Services {
@@ -44,7 +45,7 @@ func New(env *config.Env, app *laravel.App) Services {
 		panic(fmt.Errorf("services: webauthn: %w", err))
 	}
 
-	return Services{WebAuthn: wa}
+	return Services{WebAuthn: wa, FocusBroker: NewFocusBroker()}
 }
 
 // setting reads a required variable, falling back to a development default only where one is safe.

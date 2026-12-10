@@ -37,30 +37,17 @@ type summary struct {
 func accessibleProjects(r *web.Request) ([]summary, error) {
 	user := models.CurrentUser(r)
 
+	found, err := actions.ListViewableProjects(r, user)
+	if err != nil {
+		return nil, err
+	}
 	memberships, err := model.Query[models.ProjectMember]().Where("user_id", "=", user.ID).Get(r)
 	if err != nil {
 		return nil, err
 	}
 	roles := make(map[int64]string, len(memberships))
-	ids := make([]int64, 0, len(memberships))
 	for _, membership := range memberships {
 		roles[membership.ProjectID] = membership.Role
-		ids = append(ids, membership.ProjectID)
-	}
-
-	query := model.Query[models.Project]().OrderBy("name")
-	if all, err := auth.Can(r, policies.ViewAllProjects()); err != nil {
-		return nil, err
-	} else if !all {
-		if len(ids) == 0 {
-			query = query.Where("id", "=", 0)
-		} else {
-			query = query.WhereIn("id", ids)
-		}
-	}
-	found, err := query.Get(r)
-	if err != nil {
-		return nil, err
 	}
 
 	projects := make([]summary, 0, len(found))
@@ -136,10 +123,7 @@ func Show(r *web.Request) *web.Response {
 	if docs == nil {
 		docs = []models.Document{}
 	}
-	snapshot, err := actions.BuildProjectAtlas(r, user, &project)
-	if err != nil {
-		return actions.Respond(err)
-	}
+	snapshot := actions.BuildProjectAtlasFromDocuments(r, &project, docs)
 	sims, err := actions.ListActiveSimulations(r, user, &project)
 	if err != nil {
 		return actions.Respond(err)
@@ -166,7 +150,7 @@ func Show(r *web.Request) *web.Response {
 		}
 	}
 
-	hasGitSync := project.GitExportPath != nil && strings.TrimSpace(*project.GitExportPath) != ""
+	hasGitSync := project.GitExportPath != nil && strings.TrimSpace(*project.GitExportPath) != "" && actions.GitExportRootConfigured()
 
 	return inertia.Render("Projects/Show", inertia.Props{
 		"project":     project,

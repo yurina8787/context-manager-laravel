@@ -17,6 +17,7 @@ import (
 	"app/handlers/adminprojectsync"
 	"app/handlers/adminsettings"
 	"app/handlers/adminusers"
+	"app/handlers/apitokens"
 	"app/handlers/documentcommentresolutions"
 	"app/handlers/documentcomments"
 	"app/handlers/documentrawhtml"
@@ -29,6 +30,7 @@ import (
 	"app/handlers/passkeyregistrationchallenges"
 	"app/handlers/passkeyregistrations"
 	"app/handlers/passkeys"
+	"app/handlers/projectfocusevents"
 	"app/handlers/projectmembers"
 	"app/handlers/projects"
 	"app/handlers/projectsyncs"
@@ -95,6 +97,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/projects/{project}/simulations/{simulation}/promote", simulationpromotions.Store)
 
 		route.Post("/projects/{project}/sync", projectsyncs.Store)
+		route.Get("/projects/{project}/focus-events", projectfocusevents.Show)
 
 		route.Get("/settings/passkeys", passkeys.Index)
 		route.Middleware(throttle("passkey-add", 20)).Group(func(route *routing.Router) {
@@ -103,6 +106,10 @@ func Web(route *routing.Router, cfg *config.Config) {
 		})
 		route.Patch("/settings/passkeys/{passkey}", passkeys.Update)
 		route.Delete("/settings/passkeys/{passkey}", passkeys.Destroy)
+
+		route.Get("/settings/tokens", apitokens.Index)
+		route.Middleware(throttle("pat-issue", 20)).Post("/settings/tokens", apitokens.Store)
+		route.Delete("/settings/tokens/{token}", apitokens.Destroy)
 
 		route.Prefix("/admin").Middleware(throttle("admin", 120)).Group(func(route *routing.Router) {
 			route.Get("/projects", adminprojects.Index)

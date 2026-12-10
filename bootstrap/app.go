@@ -32,6 +32,7 @@ func Options() laravel.Options {
 			Health:   "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			m.Web.Prepend(EventStreamNoPreviousURL{})
 			m.Web.Append(FrameSources{})
 			m.Web.Append(auth.Session[models.User]{})
 

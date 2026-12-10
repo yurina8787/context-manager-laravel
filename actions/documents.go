@@ -239,15 +239,21 @@ func atlasDocuments(docs []models.Document) []atlas.Document {
 	return out
 }
 
+// BuildProjectAtlasFromDocuments builds the data and system ER snapshot from already-loaded documents.
+func BuildProjectAtlasFromDocuments(ctx context.Context, project *models.Project, docs []models.Document) AtlasSnapshot {
+	summary := atlas.ProjectSummary{ID: project.ID, Slug: project.Slug, Name: project.Name, AccentColor: project.AccentColor}
+
+	return atlas.BuildAtlasFromDocuments(atlasDocuments(docs)).Snapshot(summary, date.Now(ctx).UTC().Format(time.RFC3339))
+}
+
 // BuildProjectAtlas lays out the project's formal documents as the data and system ER graphs.
 func BuildProjectAtlas(ctx context.Context, actor *models.User, project *models.Project) (AtlasSnapshot, error) {
 	docs, err := ListProjectDocuments(ctx, actor, project)
 	if err != nil {
 		return AtlasSnapshot{}, err
 	}
-	summary := atlas.ProjectSummary{ID: project.ID, Slug: project.Slug, Name: project.Name, AccentColor: project.AccentColor}
 
-	return atlas.BuildAtlasFromDocuments(atlasDocuments(docs)).Snapshot(summary, date.Now(ctx).UTC().Format(time.RFC3339)), nil
+	return BuildProjectAtlasFromDocuments(ctx, project, docs), nil
 }
 
 func SearchProjectDocuments(ctx context.Context, actor *models.User, project *models.Project, query SearchQuery) (SearchResult, error) {

@@ -5,17 +5,20 @@ import TopNav from '../../components/TopNav';
 import { dangerButton, primaryButton, secondaryButton } from '../../components/ui';
 import DocumentModal from '../../features/atlas/DocumentModal';
 import ErCanvas from '../../features/atlas/ErCanvas';
+import FollowAIBanner from '../../features/atlas/FollowAIBanner';
 import HtmlSandboxFrame from '../../features/atlas/HtmlSandboxFrame';
 import LeftIndexPane from '../../features/atlas/LeftIndexPane';
 import MarkdownStage, { extractMermaidBlocks } from '../../features/atlas/MarkdownStage';
 import MermaidDiagram from '../../features/atlas/MermaidDiagram';
 import PromoteSimulationModal from '../../features/atlas/PromoteSimulationModal';
 import RightInspector, { type InspectorTab } from '../../features/atlas/RightInspector';
+import { useFocusHighlight } from '../../features/atlas/useFocusHighlight';
 import { useWorkspaceLayout } from '../../features/atlas/useWorkspaceLayout';
 import { apiJson } from '../../lib/api';
 import type {
     AtlasSnapshot,
     DocumentRecord,
+    FocusHighlightEvent,
     Project,
     ProjectMember,
     ProjectSummary,
@@ -74,6 +77,55 @@ export default function Show({ project, projects, documents, atlas, simulations,
     const [syncMessage, setSyncMessage] = useState<string | null>(null);
     const [syncing, setSyncing] = useState(false);
     const pendingDocSlugRef = useRef<string | null>(null);
+
+    const applyFocusHighlight = useCallback(
+        (event: FocusHighlightEvent) => {
+            setActiveSimulationId(null);
+            if (event.docId) {
+                pendingDocSlugRef.current = event.docId;
+                setActiveDocSlug(event.docId);
+                const existing = documents.find((d) => d.slug === event.docId);
+                const needsRefresh =
+                    !existing ||
+                    (Boolean(event.issuedAt) &&
+                        !Number.isNaN(Date.parse(event.issuedAt)) &&
+                        Date.parse(event.issuedAt) > Date.parse(existing.updated_at));
+                if (needsRefresh) {
+                    router.reload({
+                        only: ['documents', 'atlas', 'simulations'],
+                        onSuccess: () => {
+                            pendingDocSlugRef.current = null;
+                            setActiveDocSlug(event.docId);
+                        },
+                        onError: () => {
+                            pendingDocSlugRef.current = null;
+                        },
+                    });
+                } else {
+                    pendingDocSlugRef.current = null;
+                }
+            }
+            if (event.view === 'data') {
+                setStageTab('data-er');
+            } else if (event.view === 'system') {
+                setStageTab('system-er');
+            } else if (event.view === 'diagram') {
+                setStageTab(event.docId ? 'visual' : 'gallery');
+            } else {
+                setStageTab('visual');
+            }
+            if (event.targets && event.targets.length > 0) {
+                setSelectedNode(event.targets[0]);
+            }
+        },
+        [documents],
+    );
+
+    const { followAI, toggleFollowAI, activeHighlight, dismissHighlight } = useFocusHighlight(
+        project.slug,
+        applyFocusHighlight,
+    );
+    const highlightedTargets = activeHighlight?.targets ?? [];
 
     // Sync per-project accent color into CSS custom property immediately.
     useEffect(() => {
@@ -238,6 +290,20 @@ export default function Show({ project, projects, documents, atlas, simulations,
                     <div className="mr-1 flex items-center gap-1">
                         <button
                             type="button"
+                            data-testid="toggle-follow-ai"
+                            aria-pressed={followAI}
+                            onClick={toggleFollowAI}
+                            title="ON にすると AI の context_focus_highlight に連動して画面が自動切替します"
+                            className={`rounded-md border px-2 py-1 text-xs font-semibold transition-colors duration-150 ${
+                                followAI
+                                    ? 'border-[var(--project-accent)] bg-[var(--project-accent)] text-white'
+                                    : 'border-[var(--ui-border)] bg-transparent text-[var(--ui-muted-fg)] hover:bg-[var(--ui-secondary)] hover:text-[var(--ui-fg)]'
+                            }`}
+                        >
+                            {followAI ? 'AI追従: ON' : 'AI追従'}
+                        </button>
+                        <button
+                            type="button"
                             data-testid="toggle-left-pane"
                             aria-pressed={isCompact ? drawerOpen : !layout.leftCollapsed}
                             onClick={toggleLeft}
@@ -279,6 +345,15 @@ export default function Show({ project, projects, documents, atlas, simulations,
                     </div>
                 }
             />
+
+            {activeHighlight && (
+                <FollowAIBanner
+                    highlight={activeHighlight}
+                    followAI={followAI}
+                    onJump={applyFocusHighlight}
+                    onDismiss={dismissHighlight}
+                />
+            )}
 
             {syncMessage && (
                 <div className="flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] bg-[var(--ui-muted)] px-4 py-1.5 text-xs text-[var(--ui-fg)]">
@@ -528,6 +603,7 @@ export default function Show({ project, projects, documents, atlas, simulations,
                                             <MarkdownStage
                                                 body={activeDoc.body}
                                                 selectedNode={selectedNode}
+                                                highlightedTargets={highlightedTargets}
                                                 onSelectNode={handleSelectAnchor}
                                                 onSelectDoc={handleSelectDoc}
                                                 onOpenErLayer={(layer) =>
@@ -604,6 +680,7 @@ export default function Show({ project, projects, documents, atlas, simulations,
                                 layer="data"
                                 graph={atlas.atlas.layers.data}
                                 allEdges={atlas.atlas.edges ?? []}
+                                highlightedTargets={highlightedTargets}
                                 onSelectDoc={handleSelectDoc}
                                 onSelectAnchor={handleSelectAnchor}
                                 onSwitchLayer={(l) => setStageTab(l === 'data' ? 'data-er' : 'system-er')}
@@ -616,6 +693,7 @@ export default function Show({ project, projects, documents, atlas, simulations,
                                 layer="system"
                                 graph={atlas.atlas.layers.system}
                                 allEdges={atlas.atlas.edges ?? []}
+                                highlightedTargets={highlightedTargets}
                                 onSelectDoc={handleSelectDoc}
                                 onSelectAnchor={handleSelectAnchor}
                                 onSwitchLayer={(l) => setStageTab(l === 'data' ? 'data-er' : 'system-er')}

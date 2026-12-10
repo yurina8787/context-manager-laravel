@@ -1,16 +1,21 @@
 package arch_test
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+
+	"app/internal/atlas"
 )
 
 var allowedCRUDVerbs = map[string]bool{
@@ -524,4 +529,380 @@ func stripJSComments(src string) string {
 	}
 
 	return b.String()
+}
+
+// publicRoutes are the only routes reachable without a session or a token. Every path is
+// listed explicitly so no new endpoint can slip under a wildcard.
+var publicRoutes = map[string][]string{
+	"routes/web.go": {
+		"/", "/login", "/register", "/recover",
+		"/passkeys/login/challenge", "/passkeys/login/verify",
+		"/passkeys/register/challenge", "/passkeys/register/verify",
+		"/passkeys/recover/challenge", "/passkeys/recover/verify",
+	},
+	"routes/api.go": {"/version"},
+}
+
+var routeRegistrars = map[string]bool{
+	"Get": true, "Post": true, "Put": true, "Patch": true, "Delete": true, "Options": true,
+	"Any": true, "Match": true, "Handle": true,
+	"Resource": true, "Singleton": true, "View": true, "Inertia": true,
+	"Redirect": true, "PermanentRedirect": true, "Static": true,
+}
+
+type registeredRoute struct {
+	path    string
+	guarded bool
+	line    int
+}
+
+func TestProtectedRoutesRequireAuthMiddleware(t *testing.T) {
+	root := repoRoot(t)
+	mustSee := map[string][]string{
+		"routes/web.go": {"/projects/{project}/focus-events", "/settings/tokens/{token}", "/admin/users", "/admin/projects", "/admin/projects/{project}/git-sync"},
+		"routes/api.go": {"/mcp", "/v1/projects", "/v1/projects/{project}/atlas", "/v1/projects/{project}/documents/{slug}"},
+	}
+
+	for file, public := range publicRoutes {
+		fset := token.NewFileSet()
+		parsed, err := parser.ParseFile(fset, filepath.Join(root, file), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+
+		var routes []registeredRoute
+		for _, decl := range parsed.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil && fn.Recv == nil {
+				routes = append(routes, collectRoutes(t, fset, fn.Body, false, "")...)
+			}
+		}
+
+		seen := map[string]bool{}
+		for _, route := range routes {
+			seen[route.path] = route.guarded
+			if !route.guarded && !isPublicRoute(route.path, public) {
+				t.Errorf("%s:%d: route %q is outside every auth.Authenticate{} and auth.Via(...) group", file, route.line, route.path)
+			}
+		}
+		for _, path := range mustSee[file] {
+			if guarded, ok := seen[path]; !ok || !guarded {
+				t.Errorf("%s: expected guarded route %q (found=%v guarded=%v)", file, path, ok, guarded)
+			}
+		}
+	}
+}
+
+// collectRoutes walks a routes function, following Group callbacks and the middleware and
+// prefixes chained before each registration.
+func collectRoutes(t *testing.T, fset *token.FileSet, body *ast.BlockStmt, guarded bool, prefix string) []registeredRoute {
+	t.Helper()
+
+	var routes []registeredRoute
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+
+		switch {
+		case sel.Sel.Name == "Group" && len(call.Args) == 1:
+			fn, ok := call.Args[0].(*ast.FuncLit)
+			if !ok {
+				t.Fatalf("%s: Group needs an inline func", fset.Position(call.Pos()))
+			}
+			chainGuarded, chainUnprotected, chainPrefix := routeChain(sel.X)
+			nextGuarded := (guarded && !chainUnprotected) || chainGuarded
+			routes = append(routes, collectRoutes(t, fset, fn.Body, nextGuarded, prefix+chainPrefix)...)
+
+			return false
+
+		case routeRegistrars[sel.Sel.Name]:
+			arg := 0
+			if sel.Sel.Name == "Match" {
+				arg = 1
+			}
+			if len(call.Args) <= arg {
+				return true
+			}
+			lit, ok := call.Args[arg].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				t.Errorf("%s: route paths must be string literals", fset.Position(call.Pos()))
+
+				return false
+			}
+			path, _ := strconv.Unquote(lit.Value)
+			if sel.Sel.Name == "Handle" {
+				if _, uri, ok := strings.Cut(path, " "); ok {
+					path = strings.TrimSpace(uri)
+				}
+			}
+			chainGuarded, chainUnprotected, chainPrefix := routeChain(sel.X)
+			routes = append(routes, registeredRoute{
+				path: prefix + chainPrefix + path, guarded: (guarded && !chainUnprotected) || chainGuarded, line: fset.Position(call.Pos()).Line,
+			})
+
+			return false
+		}
+
+		return true
+	})
+
+	return routes
+}
+
+// routeChain reads route.Prefix(...).Middleware(...).Without(...) style receivers.
+func routeChain(expr ast.Expr) (guarded, unprotected bool, prefix string) {
+	for {
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return guarded, unprotected, prefix
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return guarded, unprotected, prefix
+		}
+		switch sel.Sel.Name {
+		case "Middleware":
+			for _, arg := range call.Args {
+				guarded = guarded || isAuthMiddleware(arg)
+			}
+		case "Without":
+			for _, arg := range call.Args {
+				if isAuthMiddleware(arg) {
+					unprotected = true
+				}
+			}
+		case "Prefix":
+			if lit, ok := call.Args[0].(*ast.BasicLit); ok {
+				value, _ := strconv.Unquote(lit.Value)
+				prefix = value + prefix
+			}
+		}
+		expr = sel.X
+	}
+}
+
+func isAuthMiddleware(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.CompositeLit:
+		return isAuthSelector(e.Type, "Authenticate")
+	case *ast.CallExpr:
+		fun := e.Fun
+		if index, ok := fun.(*ast.IndexExpr); ok {
+			fun = index.X
+		}
+
+		return isAuthSelector(fun, "Via")
+	}
+
+	return false
+}
+
+func isAuthSelector(expr ast.Expr, name string) bool {
+	if index, ok := expr.(*ast.IndexExpr); ok {
+		expr = index.X
+	}
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+
+	return ok && pkg.Name == "auth"
+}
+
+func isPublicRoute(path string, public []string) bool {
+	for _, allowed := range public {
+		if base, ok := strings.CutSuffix(allowed, "/*"); ok && strings.HasPrefix(path, base+"/") || path == allowed {
+			return true
+		}
+	}
+
+	return false
+}
+
+func TestAtlasSnapshotJSONContractMatchesSchema(t *testing.T) {
+	root := repoRoot(t)
+	dir := filepath.Join(root, "internal", "atlas", "testdata", "corpus")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raws []atlas.RawDocument
+	for _, entry := range entries {
+		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raws = append(raws, atlas.RawDocument{Filename: entry.Name(), Content: string(content)})
+	}
+	snapshot := atlas.BuildAtlas(raws).Snapshot(atlas.ProjectSummary{ID: 7, Slug: "context-atlas", Name: "Context Atlas"}, "2026-12-10T00:00:00Z")
+
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(encoded, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	c := contract{t: t}
+	c.keys("$", doc, "project", "documents", "atlas", "warnings", "generatedAt")
+	c.array("$.documents", doc["documents"])
+	c.str("$.generatedAt", doc["generatedAt"])
+
+	project := c.object("$.project", doc["project"])
+	c.keys("$.project", project, "id", "slug", "name")
+	if id, ok := project["id"].(float64); !ok || id != float64(int64(id)) {
+		t.Errorf("$.project.id = %v, want an integer", project["id"])
+	}
+	if slug := c.str("$.project.slug", project["slug"]); !regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`).MatchString(slug) {
+		t.Errorf("$.project.slug = %q does not match the slug pattern", slug)
+	}
+	c.str("$.project.name", project["name"])
+
+	graph := c.object("$.atlas", doc["atlas"])
+	c.keys("$.atlas", graph, "entities", "edges", "layers", "backlinksByDoc", "connectedDocIds", "diagnostics", "canvas")
+	c.array("$.atlas.entities", graph["entities"])
+	c.object("$.atlas.backlinksByDoc", graph["backlinksByDoc"])
+	c.object("$.atlas.connectedDocIds", graph["connectedDocIds"])
+	c.object("$.atlas.canvas", graph["canvas"])
+	edges := c.array("$.atlas.edges", graph["edges"])
+	if len(edges) == 0 {
+		t.Fatal("the corpus produced no edges, so the edge contract went unchecked")
+	}
+	for i, edge := range edges {
+		c.edge(fmt.Sprintf("$.atlas.edges[%d]", i), edge)
+	}
+	for i, diagnostic := range c.array("$.atlas.diagnostics", graph["diagnostics"]) {
+		c.diagnostic(fmt.Sprintf("$.atlas.diagnostics[%d]", i), diagnostic)
+	}
+	for i, warning := range c.array("$.warnings", doc["warnings"]) {
+		c.diagnostic(fmt.Sprintf("$.warnings[%d]", i), warning)
+	}
+
+	layers := c.object("$.atlas.layers", graph["layers"])
+	c.keys("$.atlas.layers", layers, "data", "system")
+	for _, name := range []string{"data", "system"} {
+		at := "$.atlas.layers." + name
+		layer := c.object(at, layers[name])
+		c.keys(at, layer, "layer", "entities", "edges", "canvas")
+		if layer["layer"] != name {
+			t.Errorf("%s.layer = %v, want %q", at, layer["layer"], name)
+		}
+		if len(c.array(at+".entities", layer["entities"])) == 0 {
+			t.Errorf("%s.entities is empty, so the layer contract went unchecked", at)
+		}
+		for i, edge := range c.array(at+".edges", layer["edges"]) {
+			c.edge(fmt.Sprintf("%s.edges[%d]", at, i), edge)
+		}
+		canvas := c.object(at+".canvas", layer["canvas"])
+		c.keys(at+".canvas", canvas, "width", "height")
+		if width, _ := canvas["width"].(float64); width < 680 {
+			t.Errorf("%s.canvas.width = %v, want >= 680", at, canvas["width"])
+		}
+		if height, _ := canvas["height"].(float64); height < 400 {
+			t.Errorf("%s.canvas.height = %v, want >= 400", at, canvas["height"])
+		}
+	}
+}
+
+// contract checks decoded JSON against the Section 5.1 schema of docs/design-blueprint.md.
+type contract struct{ t *testing.T }
+
+func (c contract) keys(at string, obj map[string]any, keys ...string) {
+	c.t.Helper()
+	for _, key := range keys {
+		if _, ok := obj[key]; !ok {
+			c.t.Errorf("%s is missing required key %q", at, key)
+		}
+	}
+}
+
+func (c contract) object(at string, value any) map[string]any {
+	c.t.Helper()
+	obj, ok := value.(map[string]any)
+	if !ok {
+		c.t.Errorf("%s = %v, want an object", at, value)
+	}
+
+	return obj
+}
+
+func (c contract) array(at string, value any) []any {
+	c.t.Helper()
+	items, ok := value.([]any)
+	if !ok {
+		c.t.Errorf("%s = %v, want an array (never null)", at, value)
+	}
+
+	return items
+}
+
+func (c contract) str(at string, value any) string {
+	c.t.Helper()
+	s, ok := value.(string)
+	if !ok {
+		c.t.Errorf("%s = %v, want a string", at, value)
+	}
+
+	return s
+}
+
+func (c contract) boolean(at string, value any) {
+	c.t.Helper()
+	if _, ok := value.(bool); !ok {
+		c.t.Errorf("%s = %v, want a boolean", at, value)
+	}
+}
+
+func (c contract) oneOf(at string, value any, allowed ...string) {
+	c.t.Helper()
+	s := c.str(at, value)
+	for _, a := range allowed {
+		if s == a {
+			return
+		}
+	}
+	c.t.Errorf("%s = %q, want one of %v", at, s, allowed)
+}
+
+func (c contract) edge(at string, value any) {
+	c.t.Helper()
+	edge := c.object(at, value)
+	c.keys(at, edge, "id", "from", "to", "label", "broken", "crossLayer", "fromDocId")
+	for _, key := range []string{"id", "from", "to", "label", "fromDocId"} {
+		c.str(at+"."+key, edge[key])
+	}
+	c.boolean(at+".broken", edge["broken"])
+	c.boolean(at+".crossLayer", edge["crossLayer"])
+	for _, key := range []string{"cardinality", "toDocId"} {
+		if v, ok := edge[key]; ok {
+			c.str(at+"."+key, v)
+		}
+	}
+	for _, key := range []string{"fromLayer", "toLayer"} {
+		if v, ok := edge[key]; ok {
+			c.oneOf(at+"."+key, v, "data", "system")
+		}
+	}
+}
+
+func (c contract) diagnostic(at string, value any) {
+	c.t.Helper()
+	diagnostic := c.object(at, value)
+	c.keys(at, diagnostic, "kind", "severity", "message")
+	c.oneOf(at+".kind", diagnostic["kind"], "orphan_document", "broken_wiki_link", "broken_relation", "invalid_filename", "invalid_document")
+	c.oneOf(at+".severity", diagnostic["severity"], "warning", "error")
+	c.str(at+".message", diagnostic["message"])
+	for _, key := range []string{"docId", "target"} {
+		if v, ok := diagnostic[key]; ok {
+			c.str(at+"."+key, v)
+		}
+	}
 }

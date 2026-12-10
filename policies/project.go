@@ -80,3 +80,10 @@ func ViewAllProjects() auth.Ability[models.User] {
 		return auth.Allow(isAdmin(user))
 	}
 }
+
+// ListProjects lets every active user list the projects they may see.
+func ListProjects() auth.Ability[models.User] {
+	return func(_ context.Context, user *models.User) error {
+		return auth.Allow(isActive(user))
+	}
+}
