@@ -18,6 +18,19 @@ var validStatuses = map[string]bool{
 	"archived":   true,
 }
 
+var allowedFactCategories = map[string]bool{
+	"spec":         true,
+	"decision":     true,
+	"architecture": true,
+	"guide":        true,
+	"reference":    true,
+	"skill":        true,
+	"usecase":      true,
+	"flow":         true,
+	"diagram":      true,
+	"mockup":       true,
+}
+
 var privateMemoCategories = map[string]bool{
 	"note":         true,
 	"memo":         true,
@@ -90,11 +103,11 @@ func ValidateFactDocument(doc Document) []string {
 		errs = append(errs, "title is required")
 	}
 
-	cat := strings.TrimSpace(doc.Category)
+	cat := strings.ToLower(strings.TrimSpace(doc.Category))
 	if cat == "" {
 		errs = append(errs, "category is required")
-	} else if IsPrivateMemoCategory(cat) {
-		errs = append(errs, fmt.Sprintf("category %q is not allowed for formal fact documents", cat))
+	} else if IsPrivateMemoCategory(cat) || !allowedFactCategories[cat] {
+		errs = append(errs, fmt.Sprintf("category %q is not allowed for formal fact documents", doc.Category))
 	}
 
 	if !IsValidStatus(doc.Status) {
@@ -540,11 +553,12 @@ func parseYAMLNestedBlock(lines []string, start int, parentIndent int) (any, int
 		return "", firstIdx, nil
 	}
 	blockIndent := countLeadingSpaces(lines[firstIdx])
-	if blockIndent <= parentIndent {
+	firstTrimmed := strings.TrimSpace(lines[firstIdx])
+	isSequenceItem := firstTrimmed == "-" || strings.HasPrefix(firstTrimmed, "- ")
+	if blockIndent < parentIndent || (blockIndent == parentIndent && !isSequenceItem) {
 		return "", firstIdx, nil
 	}
-	firstTrimmed := strings.TrimSpace(lines[firstIdx])
-	if firstTrimmed == "-" || strings.HasPrefix(firstTrimmed, "- ") {
+	if isSequenceItem {
 		return parseYAMLBlockSequence(lines, firstIdx, blockIndent)
 	}
 	return parseYAMLBlockMap(lines, firstIdx, blockIndent)

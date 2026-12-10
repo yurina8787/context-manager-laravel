@@ -237,8 +237,8 @@ func TestValidateFactDocument(t *testing.T) {
 		t.Errorf("expected error for whitespace-only evidence, got none")
 	}
 
-	// Private-memo categories must be rejected.
-	for _, forbiddenCat := range []string{"note", "Note", "memo", "private-note", "scratch", "comment"} {
+	// Private-memo and non-allowlisted categories must be rejected.
+	for _, forbiddenCat := range []string{"note", "Note", "Notes", "memo", "memos", "private-note", "scratch", "scratchpad", "comment"} {
 		badCat := validDoc
 		badCat.Category = forbiddenCat
 		errs := atlas.ValidateFactDocument(badCat)
@@ -259,5 +259,35 @@ func TestValidateFactDocument(t *testing.T) {
 	errs := atlas.ValidateFactDocument(broken)
 	if len(errs) < 6 {
 		t.Errorf("expected at least 6 validation errors on completely invalid document, got %d: %v", len(errs), errs)
+	}
+}
+
+func TestParseFrontmatterZeroIndentSequences(t *testing.T) {
+	raw := `---
+id: zero-indent-spec
+title: "Zero Indent YAML List"
+category: spec
+status: active
+tags:
+- alpha
+- beta
+evidence:
+- docs/design-blueprint.md
+- issue:#4
+---
+Hello body.
+`
+	fm, body, err := atlas.ParseFrontmatter(raw)
+	if err != nil {
+		t.Fatalf("ParseFrontmatter failed on zero-indent sequences: %v", err)
+	}
+	if len(fm.Tags) != 2 || fm.Tags[0] != "alpha" || fm.Tags[1] != "beta" {
+		t.Fatalf("unexpected tags: %#v", fm.Tags)
+	}
+	if len(fm.Evidence) != 2 || fm.Evidence[0] != "docs/design-blueprint.md" || fm.Evidence[1] != "issue:#4" {
+		t.Fatalf("unexpected evidence: %#v", fm.Evidence)
+	}
+	if body != "Hello body.\n" {
+		t.Fatalf("unexpected body: %q", body)
 	}
 }

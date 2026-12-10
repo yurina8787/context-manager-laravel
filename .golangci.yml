@@ -48,10 +48,16 @@ linters:
                           desc: 'internal/atlas must not depend on bootstrap'
                         - pkg: 'database/sql'
                           desc: 'internal/atlas must not perform database I/O'
+                        - pkg: 'io/ioutil'
+                          desc: 'internal/atlas must not perform filesystem I/O'
+                        - pkg: 'net'
+                          desc: 'internal/atlas must not perform network I/O'
                         - pkg: 'net/http'
                           desc: 'internal/atlas must not perform HTTP I/O'
                         - pkg: 'os'
                           desc: 'internal/atlas must not perform OS or filesystem I/O'
+                        - pkg: 'syscall'
+                          desc: 'internal/atlas must not invoke OS syscalls'
 
                 policies-isolated:
                     list-mode: lax
@@ -113,7 +119,11 @@ linters:
     exclusions:
         generated: lax
         paths:
-            - node_modules
-            - storage
-            - public
-            - vendor
+            - ^node_modules/
+            - ^storage/
+            - ^public/
+            - ^vendor/
+
+formatters:
+    enable:
+        - gofmt

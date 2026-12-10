@@ -95,24 +95,16 @@ func TestHandlersDoNotCheckUserRolesDirectly(t *testing.T) {
 
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch node := n.(type) {
-			case *ast.SelectorExpr:
-				if node.Sel.Name == "SystemRole" {
-					pos := fset.Position(node.Pos())
-					t.Errorf(
-						"%s:%d: direct access to .SystemRole in handler is forbidden; delegate authorization to policies/",
-						relFile, pos.Line,
-					)
-				}
-
 			case *ast.BinaryExpr:
 				if node.Op != token.EQL && node.Op != token.NEQ {
 					return true
 				}
-				if (isRoleSelector(node.X) && isRoleStringLiteral(node.Y)) ||
-					(isRoleSelector(node.Y) && isRoleStringLiteral(node.X)) {
+				if (isRoleSelector(node.X) && isRoleValueExpr(node.Y)) ||
+					(isRoleSelector(node.Y) && isRoleValueExpr(node.X)) ||
+					isSystemRoleSelector(node.X) || isSystemRoleSelector(node.Y) {
 					pos := fset.Position(node.Pos())
 					t.Errorf(
-						"%s:%d: direct role string comparison in handler is forbidden; delegate authorization to policies/",
+						"%s:%d: direct role comparison in handler is forbidden; delegate authorization to policies/",
 						relFile, pos.Line,
 					)
 				}
@@ -121,16 +113,24 @@ func TestHandlersDoNotCheckUserRolesDirectly(t *testing.T) {
 				if node.Tag == nil || !isRoleSelector(node.Tag) {
 					return true
 				}
+				if isSystemRoleSelector(node.Tag) {
+					pos := fset.Position(node.Tag.Pos())
+					t.Errorf(
+						"%s:%d: switching on .SystemRole in handler is forbidden; delegate authorization to policies/",
+						relFile, pos.Line,
+					)
+					return true
+				}
 				for _, stmt := range node.Body.List {
 					cc, ok := stmt.(*ast.CaseClause)
 					if !ok {
 						continue
 					}
 					for _, expr := range cc.List {
-						if isRoleStringLiteral(expr) {
+						if isRoleValueExpr(expr) {
 							pos := fset.Position(expr.Pos())
 							t.Errorf(
-								"%s:%d: switching on user role string in handler is forbidden; delegate authorization to policies/",
+								"%s:%d: switching on user role in handler is forbidden; delegate authorization to policies/",
 								relFile, pos.Line,
 							)
 						}
@@ -149,8 +149,11 @@ func TestInternalAtlasPureImports(t *testing.T) {
 	forbidden := []string{
 		"go.laravel.com",
 		"database/sql",
+		"io/ioutil",
+		"net",
 		"net/http",
 		"os",
+		"syscall",
 	}
 
 	fset := token.NewFileSet()
@@ -241,7 +244,8 @@ func TestNoUnsafeDangerousHTMLInFrontend(t *testing.T) {
 		}
 
 		relFile := relPath(t, root, path)
-		for i, line := range strings.Split(string(content), "\n") {
+		stripped := stripJSComments(string(content))
+		for i, line := range strings.Split(stripped, "\n") {
 			if strings.Contains(line, "dangerouslySetInnerHTML") {
 				t.Errorf(
 					"%s:%d: dangerouslySetInnerHTML is forbidden; render untrusted HTML inside the sandboxed iframe component",
@@ -256,6 +260,15 @@ func TestIframeSandboxNeverAllowsSameOrigin(t *testing.T) {
 	root := repoRoot(t)
 	files := walkFrontendFiles(t, filepath.Join(root, "resources", "js"))
 
+	disallowedSandboxTokens := []string{
+		"allow-same-origin",
+		"allow-forms",
+		"allow-popups",
+		"allow-top-navigation",
+		"allow-modals",
+		"allow-downloads",
+	}
+
 	for _, path := range files {
 		content, err := os.ReadFile(path)
 		if err != nil {
@@ -265,11 +278,14 @@ func TestIframeSandboxNeverAllowsSameOrigin(t *testing.T) {
 		relFile := relPath(t, root, path)
 		stripped := stripJSComments(string(content))
 		for i, line := range strings.Split(stripped, "\n") {
-			if strings.Contains(strings.ToLower(line), "allow-same-origin") {
-				t.Errorf(
-					"%s:%d: iframe sandbox must never include allow-same-origin (breaks opaque origin isolation)",
-					relFile, i+1,
-				)
+			lower := strings.ToLower(line)
+			for _, tok := range disallowedSandboxTokens {
+				if strings.Contains(lower, tok) {
+					t.Errorf(
+						"%s:%d: iframe sandbox must only use allow-scripts; forbidden token %q found",
+						relFile, i+1, tok,
+					)
+				}
 			}
 		}
 	}
@@ -355,7 +371,7 @@ func walkFrontendFiles(t *testing.T, dir string) []string {
 			return nil
 		}
 		ext := filepath.Ext(d.Name())
-		if ext == ".ts" || ext == ".tsx" {
+		if ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" {
 			files = append(files, path)
 		}
 		return nil
@@ -369,6 +385,28 @@ func walkFrontendFiles(t *testing.T, dir string) []string {
 func isRoleSelector(expr ast.Expr) bool {
 	sel, ok := expr.(*ast.SelectorExpr)
 	return ok && roleFieldNames[sel.Sel.Name]
+}
+
+func isSystemRoleSelector(expr ast.Expr) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "SystemRole"
+}
+
+func isRoleValueExpr(expr ast.Expr) bool {
+	if isRoleStringLiteral(expr) {
+		return true
+	}
+	switch v := expr.(type) {
+	case *ast.Ident:
+		return isRoleConstName(v.Name)
+	case *ast.SelectorExpr:
+		return isRoleConstName(v.Sel.Name)
+	}
+	return false
+}
+
+func isRoleConstName(name string) bool {
+	return strings.HasPrefix(name, "Role") || strings.HasPrefix(name, "SystemRole") || strings.HasPrefix(name, "ProjectRole")
 }
 
 func isRoleStringLiteral(expr ast.Expr) bool {
