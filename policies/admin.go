@@ -25,6 +25,7 @@ func adminOnly() auth.Ability[models.User] {
 }
 
 func ManageSettings() auth.Ability[models.User]       { return adminOnly() }
+func ManageProjects() auth.Ability[models.User]       { return adminOnly() }
 func ManageUsers() auth.Ability[models.User]          { return adminOnly() }
 func ManageInvitations() auth.Ability[models.User]    { return adminOnly() }
 func IssuePasskeyRecovery() auth.Ability[models.User] { return adminOnly() }

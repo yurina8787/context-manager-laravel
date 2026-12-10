@@ -1,132 +1,765 @@
-import { Head, router, useForm } from '@inertiajs/react';
+import { Head, router, usePage } from '@inertiajs/react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { cardClass, dangerButton, errorClass, inputClass, primaryButton, secondaryButton } from '../../components/ui';
-import AppLayout from '../../layouts/AppLayout';
-import type { Project } from '../../types';
+import TopNav from '../../components/TopNav';
+import { dangerButton, primaryButton, secondaryButton } from '../../components/ui';
+import DocumentModal from '../../features/atlas/DocumentModal';
+import ErCanvas from '../../features/atlas/ErCanvas';
+import HtmlSandboxFrame from '../../features/atlas/HtmlSandboxFrame';
+import LeftIndexPane from '../../features/atlas/LeftIndexPane';
+import MarkdownStage, { extractMermaidBlocks } from '../../features/atlas/MarkdownStage';
+import MermaidDiagram from '../../features/atlas/MermaidDiagram';
+import PromoteSimulationModal from '../../features/atlas/PromoteSimulationModal';
+import RightInspector, { type InspectorTab } from '../../features/atlas/RightInspector';
+import { useWorkspaceLayout } from '../../features/atlas/useWorkspaceLayout';
+import { apiJson } from '../../lib/api';
+import type {
+    AtlasSnapshot,
+    DocumentRecord,
+    Project,
+    ProjectMember,
+    ProjectSummary,
+    SharedProps,
+    SimulationRecord,
+} from '../../types';
 
-type Member = { id: number; user_id: number; name: string; email: string; role: string };
+type StageTab = 'visual' | 'gallery' | 'data-er' | 'system-er' | 'html-mocks';
 
 interface Props {
     project: Project;
-    members: Member[];
-    can: { manage: boolean; manageMembers: boolean; editContent: boolean };
+    projects: ProjectSummary[];
+    documents: DocumentRecord[];
+    atlas: AtlasSnapshot;
+    simulations: SimulationRecord[];
+    members: ProjectMember[];
+    can: {
+        manage: boolean;
+        manageMembers: boolean;
+        editContent: boolean;
+        promoteSimulation: boolean;
+        syncGit: boolean;
+        admin: boolean;
+    };
+    hasGitSync: boolean;
 }
 
-const roles = ['owner', 'editor', 'viewer'];
+export default function Show({ project, projects, documents, atlas, simulations, can, hasGitSync }: Props) {
+    const { auth } = usePage<SharedProps>().props;
+    const {
+        layout,
+        isCompact,
+        drawerOpen,
+        setDrawerOpen,
+        draggingSide,
+        startLeftResize,
+        startRightResize,
+        resetLeftWidth,
+        resetRightWidth,
+        nudgeLeft,
+        nudgeRight,
+        toggleLeft,
+        toggleRight,
+    } = useWorkspaceLayout();
 
-export default function Show({ project, members, can }: Props) {
-    const add = useForm({ email: '', role: 'viewer' });
-    const rename = useForm({
-        name: project.name,
-        description: project.description ?? '',
-        accent_color: project.accent_color,
+    const [stageTab, setStageTab] = useState<StageTab>('visual');
+    const [activeDocSlug, setActiveDocSlug] = useState<string | null>(() => documents[0]?.slug ?? null);
+    const [activeSimulationId, setActiveSimulationId] = useState<number | null>(null);
+    const [inspectorTab, setInspectorTab] = useState<InspectorTab>('detail');
+    const [selectedNode, setSelectedNode] = useState<string | null>(null);
+    const [docModalState, setDocModalState] = useState<{ open: boolean; editing: DocumentRecord | null }>({
+        open: false,
+        editing: null,
     });
-    const base = `/projects/${project.slug}`;
+    const [promoteModalSim, setPromoteModalSim] = useState<SimulationRecord | null>(null);
+    const [syncMessage, setSyncMessage] = useState<string | null>(null);
+    const [syncing, setSyncing] = useState(false);
+    const pendingDocSlugRef = useRef<string | null>(null);
+
+    // Sync per-project accent color into CSS custom property immediately.
+    useEffect(() => {
+        const accent = project.accent_color || '#3b82f6';
+        document.documentElement.style.setProperty('--project-accent', accent);
+        return () => {
+            document.documentElement.style.removeProperty('--project-accent');
+        };
+    }, [project.accent_color]);
+
+    // Keep active selection coherent when project/documents/simulations reload.
+    useEffect(() => {
+        if (activeSimulationId !== null && !simulations.some((s) => s.id === activeSimulationId)) {
+            setActiveSimulationId(null);
+        }
+    }, [simulations, activeSimulationId]);
+
+    useEffect(() => {
+        const pending = pendingDocSlugRef.current;
+        if (pending) {
+            if (documents.some((d) => d.slug === pending)) {
+                pendingDocSlugRef.current = null;
+                setActiveDocSlug(pending);
+            }
+            return;
+        }
+        if (activeDocSlug && documents.some((d) => d.slug === activeDocSlug)) {
+            return;
+        }
+        setActiveDocSlug(documents[0]?.slug ?? null);
+    }, [documents, activeDocSlug]);
+
+    const activeDoc = useMemo(
+        () => (activeDocSlug ? (documents.find((d) => d.slug === activeDocSlug) ?? null) : null),
+        [documents, activeDocSlug],
+    );
+    const activeSim = useMemo(
+        () => (activeSimulationId !== null ? (simulations.find((s) => s.id === activeSimulationId) ?? null) : null),
+        [simulations, activeSimulationId],
+    );
+
+    const htmlDocs = useMemo(() => documents.filter((d) => d.format === 'html'), [documents]);
+    const [selectedHtmlMockSlug, setSelectedHtmlMockSlug] = useState<string | null>(() => htmlDocs[0]?.slug ?? null);
+
+    useEffect(() => {
+        if (selectedHtmlMockSlug && htmlDocs.some((d) => d.slug === selectedHtmlMockSlug)) {
+            return;
+        }
+        setSelectedHtmlMockSlug(htmlDocs[0]?.slug ?? null);
+    }, [htmlDocs, selectedHtmlMockSlug]);
+
+    const allMermaidDiagrams = useMemo(() => {
+        const items: Array<{ doc: DocumentRecord; code: string; label: string; index: number }> = [];
+        for (const doc of documents) {
+            if (doc.format !== 'markdown') {
+                continue;
+            }
+            for (const block of extractMermaidBlocks(doc.body)) {
+                items.push({ doc, code: block.code, label: block.label, index: block.index });
+            }
+        }
+        return items;
+    }, [documents]);
+
+    // Auto-hide right inspector when viewing HTML format WITHOUT mutating persisted rightCollapsed.
+    const activeIsHtml =
+        (stageTab === 'visual' &&
+            ((activeSim !== null && activeSim.format === 'html') ||
+                (activeSim === null && activeDoc?.format === 'html'))) ||
+        stageTab === 'html-mocks';
+    const effectiveRightHidden = layout.rightCollapsed || activeIsHtml;
+    const effectiveLeftHidden = !isCompact && layout.leftCollapsed;
+
+    function handleSelectDoc(slug: string) {
+        setActiveSimulationId(null);
+        setActiveDocSlug(slug);
+        setStageTab('visual');
+        setSelectedNode(null);
+        if (isCompact) {
+            setDrawerOpen(false);
+        }
+    }
+
+    function handleSelectSimulation(id: number) {
+        setActiveSimulationId(id);
+        setStageTab('visual');
+        setSelectedNode(null);
+        if (isCompact) {
+            setDrawerOpen(false);
+        }
+    }
+
+    const handleSelectAnchor = useCallback(
+        (anchor: string, docSlug?: string) => {
+            if (docSlug && documents.some((d) => d.slug === docSlug)) {
+                setActiveSimulationId(null);
+                setActiveDocSlug(docSlug);
+            }
+            setSelectedNode(anchor);
+            if (!activeIsHtml || docSlug) {
+                setInspectorTab('comments');
+            }
+        },
+        [activeIsHtml, documents],
+    );
+
+    async function handleSyncGit() {
+        setSyncing(true);
+        setSyncMessage(null);
+        try {
+            await apiJson<{ queued: boolean }>(`/projects/${project.slug}/sync`, { method: 'POST' });
+            setSyncMessage('Git 同期ジョブをキューに投入しました。');
+        } catch (err) {
+            setSyncMessage(err instanceof Error ? err.message : 'Git 同期に失敗しました。');
+        } finally {
+            setSyncing(false);
+        }
+    }
+
+    async function handleDiscardSimulation(sim: SimulationRecord) {
+        try {
+            await apiJson<void>(`/projects/${project.slug}/simulations/${sim.id}`, { method: 'DELETE' });
+            setActiveSimulationId(null);
+            router.reload({ only: ['simulations'] });
+        } catch (err) {
+            setSyncMessage(err instanceof Error ? err.message : 'シミュレーションの破棄に失敗しました。');
+        }
+    }
+
+    const gridStyle: CSSProperties = isCompact
+        ? ({ '--project-accent': project.accent_color || '#3b82f6' } as CSSProperties)
+        : ({
+              '--project-accent': project.accent_color || '#3b82f6',
+              '--atlas-left-w': `${layout.leftWidth}px`,
+              '--atlas-right-w': `${layout.rightWidth}px`,
+          } as CSSProperties);
+
+    const stageTabs: Array<{ key: StageTab; label: string }> = [
+        { key: 'visual', label: 'ビジュアル / 文書' },
+        { key: 'gallery', label: `図表一覧 (${allMermaidDiagrams.length})` },
+        { key: 'data-er', label: `DB ER (${atlas.atlas.layers.data.entities.length})` },
+        { key: 'system-er', label: `システム構成 (${atlas.atlas.layers.system.entities.length})` },
+        { key: 'html-mocks', label: `HTML モック (${htmlDocs.length})` },
+    ];
+
+    const activeHtmlMock = selectedHtmlMockSlug
+        ? (htmlDocs.find((d) => d.slug === selectedHtmlMockSlug) ?? null)
+        : null;
 
     return (
-        <AppLayout title={project.name}>
+        <div
+            data-testid="workspace-root"
+            style={{ '--project-accent': project.accent_color || '#3b82f6' } as CSSProperties}
+            className="flex h-screen flex-col overflow-hidden bg-[var(--ui-bg)] text-[var(--ui-fg)]"
+        >
             <Head title={project.name} />
-            <p className="mb-4 text-sm text-gray-600">{project.description}</p>
-            <p className="mb-4 text-xs text-gray-500">
-                {can.editContent ? '文書の編集ができます。' : '閲覧のみできます。'}
-            </p>
 
-            <section className={cardClass}>
-                <h2 className="mb-3 font-medium">メンバー</h2>
-                <ul className="divide-y divide-gray-100" data-testid="members">
-                    {members.map((member) => (
-                        <li key={member.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
-                            <span className="min-w-40">{member.name}</span>
-                            <span className="text-gray-500">{member.email}</span>
-                            {can.manageMembers ? (
-                                <>
-                                    <select
-                                        className="ml-auto rounded-md border border-gray-300 px-2 py-1 text-sm"
-                                        value={member.role}
-                                        onChange={(e) =>
-                                            router.patch(`${base}/members/${member.id}`, { role: e.target.value })
-                                        }
-                                    >
-                                        {roles.map((role) => (
-                                            <option key={role}>{role}</option>
-                                        ))}
-                                    </select>
-                                    <button
-                                        type="button"
-                                        className={dangerButton}
-                                        onClick={() => router.delete(`${base}/members/${member.id}`)}
-                                    >
-                                        外す
-                                    </button>
-                                </>
-                            ) : (
-                                <span className="ml-auto text-gray-600">{member.role}</span>
-                            )}
-                        </li>
-                    ))}
-                </ul>
-                {can.manageMembers && (
-                    <form
-                        className="mt-4 flex flex-wrap items-start gap-2"
-                        onSubmit={(e) => {
-                            e.preventDefault();
-                            add.post(`${base}/members`, { onSuccess: () => add.reset('email') });
-                        }}
-                    >
-                        <input
-                            placeholder="追加するユーザーのメール"
-                            className={`${inputClass} max-w-64`}
-                            value={add.data.email}
-                            onChange={(e) => add.setData('email', e.target.value)}
-                        />
-                        <select
-                            className="rounded-md border border-gray-300 px-2 py-1.5 text-sm"
-                            value={add.data.role}
-                            onChange={(e) => add.setData('role', e.target.value)}
+            <TopNav
+                activeProject={project}
+                projects={projects}
+                rightSlot={
+                    <div className="mr-1 flex items-center gap-1">
+                        <button
+                            type="button"
+                            data-testid="toggle-left-pane"
+                            aria-pressed={isCompact ? drawerOpen : !layout.leftCollapsed}
+                            onClick={toggleLeft}
+                            className="rounded-md border border-[var(--ui-border)] bg-transparent px-2 py-1 text-xs font-medium text-[var(--ui-muted-fg)] hover:bg-[var(--ui-secondary)] hover:text-[var(--ui-fg)]"
                         >
-                            {roles.map((role) => (
-                                <option key={role}>{role}</option>
-                            ))}
-                        </select>
-                        <button type="submit" className={secondaryButton} disabled={add.processing}>
-                            追加
+                            {isCompact ? (drawerOpen ? '索引を閉じる' : '索引メニュー') : '索引'}
                         </button>
-                        {(add.errors.email || add.errors.role) && (
-                            <p className={errorClass}>{add.errors.email ?? add.errors.role}</p>
+                        <button
+                            type="button"
+                            data-testid="toggle-right-pane"
+                            aria-pressed={!effectiveRightHidden}
+                            onClick={toggleRight}
+                            disabled={activeIsHtml}
+                            title={
+                                activeIsHtml
+                                    ? 'HTML 表示中は中央ステージを最大化するため右インスペクタを自動収納しています'
+                                    : '右インスペクタ表示切替'
+                            }
+                            className="rounded-md border border-[var(--ui-border)] bg-transparent px-2 py-1 text-xs font-medium text-[var(--ui-muted-fg)] hover:bg-[var(--ui-secondary)] hover:text-[var(--ui-fg)] disabled:opacity-45"
+                        >
+                            詳細 / コメント
+                        </button>
+                        {can.syncGit && (
+                            <button
+                                type="button"
+                                data-testid="sync-git-button"
+                                disabled={!hasGitSync || syncing}
+                                onClick={() => void handleSyncGit()}
+                                title={
+                                    hasGitSync
+                                        ? 'Git エクスポートをキューに投入'
+                                        : '管理画面 (/admin/projects) で Git 同期先が未設定です'
+                                }
+                                className="rounded-md border border-[var(--ui-border)] bg-[var(--ui-card)] px-2 py-1 text-xs font-medium text-[var(--ui-fg)] hover:border-[var(--project-accent)] disabled:opacity-45"
+                            >
+                                {syncing ? '同期中...' : 'Git 同期'}
+                            </button>
                         )}
-                    </form>
-                )}
-            </section>
+                    </div>
+                }
+            />
 
-            {can.manage && (
-                <form
-                    className={`${cardClass} mt-6 flex max-w-md flex-col gap-3`}
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        rename.patch(base);
-                    }}
-                >
-                    <h2 className="font-medium">プロジェクト設定</h2>
-                    <input
-                        className={inputClass}
-                        value={rename.data.name}
-                        onChange={(e) => rename.setData('name', e.target.value)}
-                    />
-                    <input
-                        className={inputClass}
-                        value={rename.data.description}
-                        onChange={(e) => rename.setData('description', e.target.value)}
-                    />
-                    <input
-                        type="color"
-                        value={rename.data.accent_color}
-                        onChange={(e) => rename.setData('accent_color', e.target.value)}
-                    />
-                    <button type="submit" className={primaryButton} disabled={rename.processing}>
-                        保存
+            {syncMessage && (
+                <div className="flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] bg-[var(--ui-muted)] px-4 py-1.5 text-xs text-[var(--ui-fg)]">
+                    <span>{syncMessage}</span>
+                    <button
+                        type="button"
+                        onClick={() => setSyncMessage(null)}
+                        className="text-[var(--ui-muted-fg)] hover:text-[var(--ui-fg)]"
+                    >
+                        閉じる
                     </button>
-                </form>
+                </div>
             )}
-        </AppLayout>
+
+            <div
+                data-testid="workspace-grid"
+                data-compact={isCompact ? 'true' : 'false'}
+                data-left-hidden={effectiveLeftHidden ? 'true' : 'false'}
+                data-right-hidden={effectiveRightHidden ? 'true' : 'false'}
+                style={gridStyle}
+                className="atlas-workspace-grid"
+            >
+                {/* Left Pane (inline on desktop, drawer when compact <= 1040px) */}
+                {!isCompact && !layout.leftCollapsed && (
+                    <LeftIndexPane
+                        documents={documents}
+                        simulations={simulations}
+                        activeDocSlug={activeDocSlug}
+                        activeSimulationId={activeSimulationId}
+                        canEdit={can.editContent}
+                        onSelectDoc={handleSelectDoc}
+                        onSelectSimulation={handleSelectSimulation}
+                        onCreateDoc={() => setDocModalState({ open: true, editing: null })}
+                    />
+                )}
+
+                {isCompact && drawerOpen && (
+                    <div
+                        data-testid="compact-left-drawer"
+                        className="border-b border-[var(--ui-border)] bg-[var(--ui-card)]"
+                    >
+                        <LeftIndexPane
+                            documents={documents}
+                            simulations={simulations}
+                            activeDocSlug={activeDocSlug}
+                            activeSimulationId={activeSimulationId}
+                            canEdit={can.editContent}
+                            onSelectDoc={handleSelectDoc}
+                            onSelectSimulation={handleSelectSimulation}
+                            onCreateDoc={() => setDocModalState({ open: true, editing: null })}
+                        />
+                    </div>
+                )}
+
+                {/* Left Splitter */}
+                {!isCompact && !layout.leftCollapsed && (
+                    <div
+                        role="separator"
+                        tabIndex={0}
+                        aria-orientation="vertical"
+                        aria-label="左パネル幅の調整"
+                        data-testid="splitter-left"
+                        data-dragging={draggingSide === 'left' ? 'true' : 'false'}
+                        className="atlas-splitter"
+                        onPointerDown={startLeftResize}
+                        onDoubleClick={resetLeftWidth}
+                        onKeyDown={(e) => {
+                            if (e.key === 'ArrowLeft') {
+                                e.preventDefault();
+                                nudgeLeft(-16);
+                            } else if (e.key === 'ArrowRight') {
+                                e.preventDefault();
+                                nudgeLeft(16);
+                            }
+                        }}
+                    />
+                )}
+
+                {/* Center Stage */}
+                <main
+                    data-testid="pane-center"
+                    className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--ui-bg)]"
+                >
+                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--ui-border)] bg-[var(--ui-card)] px-3.5 py-2">
+                        <div
+                            role="tablist"
+                            aria-label="中央ステージ表示切替"
+                            className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-[var(--ui-border)] bg-[var(--ui-muted)] p-0.5"
+                        >
+                            {stageTabs.map((tab) => {
+                                const selected = stageTab === tab.key;
+                                return (
+                                    <button
+                                        key={tab.key}
+                                        type="button"
+                                        role="tab"
+                                        data-testid={`stage-tab-${tab.key}`}
+                                        aria-selected={selected}
+                                        onClick={() => setStageTab(tab.key)}
+                                        className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors duration-150 ${
+                                            selected
+                                                ? 'bg-[var(--ui-card)] font-semibold text-[var(--ui-fg)] shadow-xs'
+                                                : 'text-[var(--ui-muted-fg)] hover:text-[var(--ui-fg)]'
+                                        }`}
+                                    >
+                                        {tab.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        {stageTab === 'visual' && activeDoc && !activeSim && can.editContent && (
+                            <button
+                                type="button"
+                                data-testid="edit-doc-button"
+                                onClick={() => setDocModalState({ open: true, editing: activeDoc })}
+                                className={secondaryButton}
+                            >
+                                編集
+                            </button>
+                        )}
+                    </div>
+
+                    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+                        {/* Tab 1: Visual / Document or Simulation */}
+                        {stageTab === 'visual' && (
+                            <>
+                                {activeSim ? (
+                                    <div className="flex flex-1 flex-col gap-4" data-testid="simulation-stage">
+                                        <div
+                                            data-testid="simulation-banner"
+                                            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--ui-warning)]/60 bg-[var(--ui-warning-surface)] px-4 py-3"
+                                        >
+                                            <div>
+                                                <div className="text-sm font-bold text-[var(--ui-warning)]">
+                                                    未確定・一時シミュレーション（自動失効:{' '}
+                                                    <span className="tabular-nums">
+                                                        {new Date(activeSim.expires_at).toLocaleString()}
+                                                    </span>
+                                                    ）
+                                                </div>
+                                                <p className="mt-0.5 text-xs text-[var(--ui-fg)]">
+                                                    この案は正式ドキュメントや ER グラフ・Git 同期には含まれません。
+                                                </p>
+                                            </div>
+                                            <div className="flex flex-wrap gap-2">
+                                                {can.promoteSimulation && (
+                                                    <button
+                                                        type="button"
+                                                        data-testid="open-promote-modal"
+                                                        onClick={() => setPromoteModalSim(activeSim)}
+                                                        className={primaryButton}
+                                                    >
+                                                        意思決定して正式ドキュメントへ昇格
+                                                    </button>
+                                                )}
+                                                {can.editContent && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => void handleDiscardSimulation(activeSim)}
+                                                        className={dangerButton}
+                                                    >
+                                                        破棄
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        <div>
+                                            <h1 className="text-lg font-bold tracking-tight text-[var(--ui-fg)]">
+                                                {activeSim.title}
+                                            </h1>
+                                            {activeSim.summary && (
+                                                <p className="mt-1 text-sm text-[var(--ui-muted-fg)]">
+                                                    {activeSim.summary}
+                                                </p>
+                                            )}
+                                            <div className="mt-2 text-xs tabular-nums text-[var(--ui-muted-fg)]">
+                                                提案者: {activeSim.created_by_name} ・ 作成:{' '}
+                                                {new Date(activeSim.created_at).toLocaleString()}
+                                            </div>
+                                        </div>
+
+                                        {activeSim.format === 'html' ? (
+                                            <HtmlSandboxFrame
+                                                src={`/projects/${project.slug}/simulations/${activeSim.id}/raw-html`}
+                                                title={activeSim.title}
+                                                isSimulation
+                                                dragging={draggingSide !== null}
+                                            />
+                                        ) : (
+                                            <MarkdownStage body={activeSim.body} onSelectDoc={handleSelectDoc} />
+                                        )}
+                                    </div>
+                                ) : activeDoc ? (
+                                    <div className="flex flex-1 flex-col gap-4" data-testid="document-stage">
+                                        <div className="border-b border-[var(--ui-border)] pb-3">
+                                            <h1
+                                                data-testid="active-doc-title"
+                                                className="text-lg font-bold tracking-tight text-[var(--ui-fg)]"
+                                            >
+                                                {activeDoc.title}
+                                            </h1>
+                                            {activeDoc.summary && (
+                                                <p className="mt-1 max-w-[68ch] text-sm text-[var(--ui-muted-fg)]">
+                                                    {activeDoc.summary}
+                                                </p>
+                                            )}
+                                            <div
+                                                data-testid="doc-attribution-meta"
+                                                className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-[var(--ui-muted-fg)]"
+                                            >
+                                                <span>作成: {activeDoc.created_by_name}</span>
+                                                <span>({new Date(activeDoc.created_at).toLocaleString()})</span>
+                                                <span>更新: {activeDoc.updated_by_name}</span>
+                                                <span>({new Date(activeDoc.updated_at).toLocaleString()})</span>
+                                                <span className="font-mono">{activeDoc.category}</span>
+                                                <span className="font-mono">{activeDoc.status}</span>
+                                            </div>
+                                            {(activeDoc.evidence ?? []).length > 0 && (
+                                                <div
+                                                    data-testid="doc-evidence-badges"
+                                                    className="mt-2 flex flex-wrap items-center gap-1.5"
+                                                >
+                                                    <span className="text-[11px] font-semibold text-[var(--ui-muted-fg)]">
+                                                        根拠:
+                                                    </span>
+                                                    {(activeDoc.evidence ?? []).map((ev, i) => (
+                                                        <span
+                                                            key={i}
+                                                            className="rounded border border-[var(--ui-border)] bg-[var(--ui-card)] px-2 py-0.5 font-mono text-[11px] text-[var(--ui-fg)]"
+                                                        >
+                                                            {ev}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {activeDoc.format === 'html' ? (
+                                            <HtmlSandboxFrame
+                                                src={`/projects/${project.slug}/docs/${activeDoc.slug}/raw-html`}
+                                                title={activeDoc.title}
+                                                dragging={draggingSide !== null}
+                                            />
+                                        ) : (
+                                            <MarkdownStage
+                                                body={activeDoc.body}
+                                                selectedNode={selectedNode}
+                                                onSelectNode={handleSelectAnchor}
+                                                onSelectDoc={handleSelectDoc}
+                                                onOpenErLayer={(layer) =>
+                                                    setStageTab(layer === 'data' ? 'data-er' : 'system-er')
+                                                }
+                                            />
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div className="rounded-lg border border-dashed border-[var(--ui-border)] bg-[var(--ui-card)] p-8 text-center">
+                                        <p className="text-sm font-medium text-[var(--ui-fg)]">
+                                            このプロジェクトにはまだ正式ドキュメントがありません。
+                                        </p>
+                                        <p className="mt-1 text-xs text-[var(--ui-muted-fg)]">
+                                            ユースケース図・状態遷移図・ER 定義・HTML
+                                            モックを作成するか、左ペインの一時シミュレーションを確認してください。
+                                        </p>
+                                        {can.editContent && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setDocModalState({ open: true, editing: null })}
+                                                className={`${primaryButton} mt-4`}
+                                            >
+                                                最初のドキュメントを作成
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
+                            </>
+                        )}
+
+                        {/* Tab 2: Diagram Gallery */}
+                        {stageTab === 'gallery' && (
+                            <div data-testid="diagram-gallery" className="flex flex-col gap-3">
+                                {allMermaidDiagrams.length === 0 ? (
+                                    <div className="rounded-lg border border-dashed border-[var(--ui-border)] bg-[var(--ui-card)] p-8 text-center text-sm text-[var(--ui-muted-fg)]">
+                                        プロジェクト内に Mermaid 図表はまだありません。
+                                    </div>
+                                ) : (
+                                    <div className="grid gap-4 lg:grid-cols-2">
+                                        {allMermaidDiagrams.map((item) => (
+                                            <div
+                                                key={`${item.doc.slug}-${item.index}`}
+                                                className="flex flex-col gap-2 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-card)] p-3"
+                                            >
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="min-w-0">
+                                                        <div className="truncate text-sm font-semibold text-[var(--ui-fg)]">
+                                                            {item.doc.title}
+                                                        </div>
+                                                        <div className="truncate font-mono text-xs text-[var(--ui-muted-fg)]">
+                                                            {item.doc.slug} · {item.label}
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleSelectDoc(item.doc.slug)}
+                                                        className={secondaryButton}
+                                                    >
+                                                        開く →
+                                                    </button>
+                                                </div>
+                                                <MermaidDiagram code={item.code} title={item.label} compact />
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Tab 3: DB ER (layers.data) */}
+                        {stageTab === 'data-er' && (
+                            <ErCanvas
+                                layer="data"
+                                graph={atlas.atlas.layers.data}
+                                allEdges={atlas.atlas.edges ?? []}
+                                onSelectDoc={handleSelectDoc}
+                                onSelectAnchor={handleSelectAnchor}
+                                onSwitchLayer={(l) => setStageTab(l === 'data' ? 'data-er' : 'system-er')}
+                            />
+                        )}
+
+                        {/* Tab 4: System Architecture (layers.system) */}
+                        {stageTab === 'system-er' && (
+                            <ErCanvas
+                                layer="system"
+                                graph={atlas.atlas.layers.system}
+                                allEdges={atlas.atlas.edges ?? []}
+                                onSelectDoc={handleSelectDoc}
+                                onSelectAnchor={handleSelectAnchor}
+                                onSwitchLayer={(l) => setStageTab(l === 'data' ? 'data-er' : 'system-er')}
+                            />
+                        )}
+
+                        {/* Tab 5: HTML Mocks */}
+                        {stageTab === 'html-mocks' && (
+                            <div data-testid="html-mocks-stage" className="flex flex-1 flex-col gap-3">
+                                {htmlDocs.length === 0 ? (
+                                    <div className="rounded-lg border border-dashed border-[var(--ui-border)] bg-[var(--ui-card)] p-8 text-center text-sm text-[var(--ui-muted-fg)]">
+                                        HTML 形式のモックドキュメントはまだありません。
+                                    </div>
+                                ) : (
+                                    <>
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {htmlDocs.map((doc) => {
+                                                const selected = doc.slug === activeHtmlMock?.slug;
+                                                return (
+                                                    <button
+                                                        key={doc.id}
+                                                        type="button"
+                                                        onClick={() => setSelectedHtmlMockSlug(doc.slug)}
+                                                        className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
+                                                            selected
+                                                                ? 'border-[var(--project-accent)] bg-[var(--ui-card)] text-[var(--ui-fg)]'
+                                                                : 'border-[var(--ui-border)] bg-[var(--ui-bg)] text-[var(--ui-muted-fg)] hover:text-[var(--ui-fg)]'
+                                                        }`}
+                                                    >
+                                                        {doc.title}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                        {activeHtmlMock && (
+                                            <HtmlSandboxFrame
+                                                src={`/projects/${project.slug}/docs/${activeHtmlMock.slug}/raw-html`}
+                                                title={activeHtmlMock.title}
+                                                dragging={draggingSide !== null}
+                                            />
+                                        )}
+                                    </>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </main>
+
+                {/* Right Splitter */}
+                {!isCompact && !effectiveRightHidden && (
+                    <div
+                        role="separator"
+                        tabIndex={0}
+                        aria-orientation="vertical"
+                        aria-label="右パネル幅の調整"
+                        data-testid="splitter-right"
+                        data-dragging={draggingSide === 'right' ? 'true' : 'false'}
+                        className="atlas-splitter"
+                        onPointerDown={startRightResize}
+                        onDoubleClick={resetRightWidth}
+                        onKeyDown={(e) => {
+                            if (e.key === 'ArrowLeft') {
+                                e.preventDefault();
+                                nudgeRight(16);
+                            } else if (e.key === 'ArrowRight') {
+                                e.preventDefault();
+                                nudgeRight(-16);
+                            }
+                        }}
+                    />
+                )}
+
+                {/* Right Inspector (always mounted, toggled with hidden attribute so state & rightCollapsed stay intact) */}
+                <RightInspector
+                    projectSlug={project.slug}
+                    activeDoc={activeSim ? null : activeDoc}
+                    atlas={atlas}
+                    currentUserId={auth.user?.id ?? null}
+                    canModerateComments={can.editContent}
+                    selectedNode={selectedNode}
+                    onClearSelectedNode={() => setSelectedNode(null)}
+                    activeTab={inspectorTab}
+                    onTabChange={setInspectorTab}
+                    onSelectDoc={handleSelectDoc}
+                    hidden={effectiveRightHidden}
+                />
+            </div>
+
+            {docModalState.open && (
+                <DocumentModal
+                    projectSlug={project.slug}
+                    editingDoc={docModalState.editing}
+                    onClose={() => setDocModalState({ open: false, editing: null })}
+                    onSaved={(savedDoc) => {
+                        setDocModalState({ open: false, editing: null });
+                        setActiveSimulationId(null);
+                        pendingDocSlugRef.current = savedDoc.slug;
+                        setActiveDocSlug(savedDoc.slug);
+                        setStageTab('visual');
+                        router.reload({
+                            only: ['documents', 'atlas'],
+                            onSuccess: () => {
+                                pendingDocSlugRef.current = null;
+                                setActiveDocSlug(savedDoc.slug);
+                            },
+                            onError: () => {
+                                pendingDocSlugRef.current = null;
+                            },
+                        });
+                    }}
+                    onDeleted={() => {
+                        setDocModalState({ open: false, editing: null });
+                        pendingDocSlugRef.current = null;
+                        setActiveDocSlug(null);
+                        router.reload({ only: ['documents', 'atlas'] });
+                    }}
+                />
+            )}
+
+            {promoteModalSim && (
+                <PromoteSimulationModal
+                    projectSlug={project.slug}
+                    simulation={promoteModalSim}
+                    documents={documents}
+                    onClose={() => setPromoteModalSim(null)}
+                    onPromoted={(doc) => {
+                        setPromoteModalSim(null);
+                        setActiveSimulationId(null);
+                        pendingDocSlugRef.current = doc.slug;
+                        setActiveDocSlug(doc.slug);
+                        setStageTab('visual');
+                        router.reload({
+                            only: ['documents', 'atlas', 'simulations'],
+                            onSuccess: () => {
+                                pendingDocSlugRef.current = null;
+                                setActiveDocSlug(doc.slug);
+                            },
+                            onError: () => {
+                                pendingDocSlugRef.current = null;
+                            },
+                        });
+                    }}
+                />
+            )}
+        </div>
     );
 }
