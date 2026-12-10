@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -45,6 +46,8 @@ func validateSimulation(input *SimulationInput) error {
 		return reject(http.StatusUnprocessableEntity, "format", "Choose markdown or html.")
 	case strings.TrimSpace(input.Body) == "":
 		return reject(http.StatusUnprocessableEntity, "body", "A simulation needs a body.")
+	case utf8.RuneCountInString(input.Body) > MaxDocumentBodyChars:
+		return reject(http.StatusUnprocessableEntity, "body", "The body must not be greater than 1000000 characters.")
 	}
 
 	return nil

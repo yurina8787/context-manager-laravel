@@ -6,6 +6,7 @@ interface ErCanvasProps {
     layer: 'data' | 'system';
     graph: AtlasLayerGraph;
     allEdges: AtlasEdge[];
+    highlightedTargets?: string[];
     onSelectDoc: (slug: string) => void;
     onSelectAnchor: (anchor: string, docId?: string) => void;
     onSwitchLayer: (layer: 'data' | 'system') => void;
@@ -18,6 +19,7 @@ export default function ErCanvas({
     layer,
     graph,
     allEdges,
+    highlightedTargets = [],
     onSelectDoc,
     onSelectAnchor,
     onSwitchLayer,
@@ -221,7 +223,14 @@ export default function ErCanvas({
                         {/* Entity cards */}
                         {graph.entities.map((entity) => {
                             const isSelected = selectedEntity === entity.name;
-                            const dimmed = Boolean(connectedNames && !connectedNames.has(entity.name));
+                            const isAiHighlighted = highlightedTargets.some(
+                                (t) =>
+                                    t.toLowerCase() === entity.name.toLowerCase() ||
+                                    t.toLowerCase().startsWith(`${entity.name.toLowerCase()}.`),
+                            );
+                            const dimmed = Boolean(
+                                connectedNames && !connectedNames.has(entity.name) && !isAiHighlighted,
+                            );
                             const cardHeight = Math.max(
                                 entity.height,
                                 HEADER_HEIGHT + Math.max(1, entity.fields.length) * ROW_HEIGHT + 8,
@@ -231,6 +240,7 @@ export default function ErCanvas({
                                 <g
                                     key={entity.name}
                                     data-testid={`er-entity-${entity.name}`}
+                                    data-ai-highlighted={isAiHighlighted ? 'true' : 'false'}
                                     data-er-interactive="true"
                                     opacity={dimmed ? 0.35 : 1}
                                     className="cursor-pointer"
@@ -240,6 +250,19 @@ export default function ErCanvas({
                                         onSelectAnchor(entity.name, entity.docId);
                                     }}
                                 >
+                                    {isAiHighlighted && (
+                                        <rect
+                                            x={entity.x - 4}
+                                            y={entity.y - 4}
+                                            width={entity.width + 8}
+                                            height={cardHeight + 8}
+                                            rx={11}
+                                            fill="none"
+                                            stroke="var(--project-accent)"
+                                            strokeWidth={3}
+                                            strokeDasharray="6 3"
+                                        />
+                                    )}
                                     <rect
                                         x={entity.x}
                                         y={entity.y}
@@ -247,8 +270,10 @@ export default function ErCanvas({
                                         height={cardHeight}
                                         rx={8}
                                         fill="var(--ui-card)"
-                                        stroke={isSelected ? 'var(--project-accent)' : 'var(--ui-border)'}
-                                        strokeWidth={isSelected ? 2.2 : 1.2}
+                                        stroke={
+                                            isSelected || isAiHighlighted ? 'var(--project-accent)' : 'var(--ui-border)'
+                                        }
+                                        strokeWidth={isSelected || isAiHighlighted ? 2.4 : 1.2}
                                     />
                                     <rect
                                         x={entity.x + 1}

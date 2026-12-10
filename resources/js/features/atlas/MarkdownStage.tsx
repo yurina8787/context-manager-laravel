@@ -264,6 +264,7 @@ function parseErSummary(code: string): Array<{ name: string; kind: string; field
 interface MarkdownStageProps {
     body: string;
     selectedNode?: string | null;
+    highlightedTargets?: string[];
     onSelectNode?: (nodeLabel: string) => void;
     onSelectDoc?: (slug: string) => void;
     onOpenErLayer?: (layer: 'data' | 'system') => void;
@@ -272,6 +273,7 @@ interface MarkdownStageProps {
 export default function MarkdownStage({
     body,
     selectedNode,
+    highlightedTargets = [],
     onSelectNode,
     onSelectDoc,
     onOpenErLayer,
@@ -288,6 +290,7 @@ export default function MarkdownStage({
                                 key={idx}
                                 code={block.code}
                                 selectedNode={selectedNode}
+                                highlightedTargets={highlightedTargets}
                                 onSelectNode={onSelectNode}
                             />
                         );

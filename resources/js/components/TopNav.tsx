@@ -207,6 +207,9 @@ export default function TopNav({ activeProject, projects, leftSlot, rightSlot, s
                 <Link href="/settings/passkeys" className={navLinkClass}>
                     パスキー
                 </Link>
+                <Link href="/settings/tokens" className={navLinkClass} data-testid="nav-tokens">
+                    PAT / MCP
+                </Link>
                 {auth.permissions.admin && showAdminLinks && (
                     <>
                         <Link href="/admin/projects" className={navLinkClass} data-testid="nav-admin-projects">

@@ -201,3 +201,29 @@ export type Disclosure = {
     user?: string;
     expires_at: string;
 };
+
+export type FocusHighlightEvent = {
+    projectSlug: string;
+    docId: string;
+    view: 'document' | 'diagram' | 'data' | 'system';
+    targets: string[];
+    message: string;
+    ttlSeconds: number;
+    actorName: string;
+    expiresAt: string;
+    issuedAt: string;
+};
+
+export type PersonalAccessTokenRecord = {
+    id: number;
+    user_id: number;
+    name: string;
+    token_prefix: string;
+    scopes: string[];
+    project_ids: number[];
+    expires_at: string | null;
+    last_used_at: string | null;
+    revoked_at: string | null;
+    created_at: string;
+    updated_at: string;
+};
