@@ -16,8 +16,8 @@ type Project struct {
 	AccentColor string     `json:"accent_color"`
 	ArchivedAt  *time.Time `json:"archived_at"`
 
-	GitExportPath *string    `json:"git_export_path"`
-	GitBranch     *string    `json:"git_branch"`
+	GitExportPath *string    `json:"-"`
+	GitBranch     *string    `json:"-"`
 	LastSyncedAt  *time.Time `json:"last_synced_at"`
 
 	CreatedAt time.Time `json:"created_at"`

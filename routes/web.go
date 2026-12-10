@@ -32,6 +32,7 @@ import (
 	"app/handlers/projectsyncs"
 	"app/handlers/sessions"
 	"app/handlers/simulationpromotions"
+	"app/handlers/simulationrawhtml"
 	"app/handlers/simulations"
 	"app/handlers/welcome"
 )
@@ -87,6 +88,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/projects/{project}/simulations", simulations.Index)
 		route.Post("/projects/{project}/simulations", simulations.Store)
 		route.Get("/projects/{project}/simulations/{simulation}", simulations.Show)
+		route.Get("/projects/{project}/simulations/{simulation}/raw-html", simulationrawhtml.Show)
 		route.Delete("/projects/{project}/simulations/{simulation}", simulations.Destroy)
 		route.Post("/projects/{project}/simulations/{simulation}/promote", simulationpromotions.Store)
 

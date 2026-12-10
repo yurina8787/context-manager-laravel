@@ -82,11 +82,11 @@ func TestTheSyncJobExportsFormalDocumentsOnly(t *testing.T) {
 	w.simulate(t, "secret-idea")
 	w.comment(t, doc, &w.viewer, "A private thought")
 
-	// A leftover from an earlier export and a non-markdown file the export must not touch.
+	// Pre-existing user-authored markdown and non-markdown files must NEVER be deleted by export.
 	if err := os.MkdirAll(filepath.Join(dir, "docs", "context"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"deleted-long-ago.md", "keep-me.txt"} {
+	for _, name := range []string{"hand-authored.md", "keep-me.txt"} {
 		if err := os.WriteFile(filepath.Join(dir, "docs", "context", name), []byte("old"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -95,16 +95,13 @@ func TestTheSyncJobExportsFormalDocumentsOnly(t *testing.T) {
 	client.Attempt(jobs.SyncProject{ProjectID: w.project.ID, ActorUserID: w.editor.ID}).AssertSucceeded()
 
 	files := readExport(t, dir)
-	for _, name := range []string{"checkout-model.md", "checkout-mock.md", "kept-note.md", "keep-me.txt"} {
+	for _, name := range []string{"checkout-model.md", "checkout-mock.md", "kept-note.md", "hand-authored.md", "keep-me.txt", ".context-atlas-export.json"} {
 		if _, ok := files[name]; !ok {
 			t.Errorf("missing %s in %v", name, files)
 		}
 	}
-	if _, ok := files["deleted-long-ago.md"]; ok {
-		t.Error("the stale export was not removed")
-	}
-	if _, ok := files["secret-idea.md"]; ok || len(files) != 4 {
-		t.Errorf("exported more than the formal documents: %v", files)
+	if _, ok := files["secret-idea.md"]; ok || len(files) != 6 {
+		t.Errorf("unexpected exported files: %v", files)
 	}
 	for name, content := range files {
 		if strings.Contains(content, "A private thought") || strings.Contains(content, "A tentative idea") {
@@ -122,12 +119,10 @@ func TestTheSyncJobExportsFormalDocumentsOnly(t *testing.T) {
 		t.Errorf("checkout-model.md lacks format: markdown")
 	}
 
-	// What was written reads back through the atlas without a single warning.
+	// Exported files read back through the atlas without a single warning.
 	var raws []atlas.RawDocument
-	for name, content := range files {
-		if strings.HasSuffix(name, ".md") {
-			raws = append(raws, atlas.RawDocument{Filename: name, Content: content})
-		}
+	for _, name := range []string{"checkout-model.md", "checkout-mock.md", "kept-note.md"} {
+		raws = append(raws, atlas.RawDocument{Filename: name, Content: files[name]})
 	}
 	result := atlas.BuildAtlas(raws)
 	if len(result.Warnings) != 0 || len(result.Documents) != 3 {
@@ -148,13 +143,25 @@ func TestTheSyncJobExportsFormalDocumentsOnly(t *testing.T) {
 	}
 	client.AssertDatabaseHas("audit_logs", db.Values{"action": "project.synced", "target_id": itoa(w.project.ID)})
 
-	// Deleting a document removes its file on the next sync.
+	// Deleting a previously exported document removes ONLY its manifest-tracked file on the next sync,
+	// while keeping the hand-authored file intact.
 	if err := actions.DeleteDocument(client.Context(), &w.editor, &w.project, &doc); err != nil {
 		t.Fatal(err)
 	}
 	client.Attempt(jobs.SyncProject{ProjectID: w.project.ID}).AssertSucceeded()
-	if _, ok := readExport(t, dir)["kept-note.md"]; ok {
-		t.Error("a deleted document was still exported")
+	afterDelete := readExport(t, dir)
+	if _, ok := afterDelete["kept-note.md"]; ok {
+		t.Error("a deleted manifest-tracked document was still exported")
+	}
+	if _, ok := afterDelete["hand-authored.md"]; !ok {
+		t.Error("a pre-existing hand-authored markdown file was wrongly deleted")
+	}
+
+	// Another project cannot export into a directory already managed by this project.
+	other := newWorkspace(t, client)
+	other.createDoc(t, "other-doc", nil)
+	if _, err := actions.ExportProjectToDirectory(client.Context(), &other.project, dir); webStatus(err) != 409 {
+		t.Fatalf("cross-project export into same dir: err=%v, want 409", err)
 	}
 }
 
@@ -193,7 +200,7 @@ func TestSyncCommitsToAGitRepositoryOnlyWhenSomethingChanged(t *testing.T) {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
 	w.exportTo(t, dir)
-	w.createDoc(t, "checkout-flow", nil)
+	doc := w.createDoc(t, "checkout-flow", nil)
 	commits := func() string {
 		out, _ := osexec.Command("git", "-C", dir, "rev-list", "--count", "HEAD").Output()
 
@@ -209,7 +216,7 @@ func TestSyncCommitsToAGitRepositoryOnlyWhenSomethingChanged(t *testing.T) {
 		t.Fatalf("an unchanged export made a commit: %q", got)
 	}
 
-	w.createDoc(t, "checkout-flow", map[string]any{"title": "Changed"})
+	w.createDoc(t, "checkout-flow", map[string]any{"title": "Changed", "expectedUpdatedAt": doc.UpdatedAt.UTC()})
 	client.Attempt(jobs.SyncProject{ProjectID: w.project.ID}).AssertSucceeded()
 	if got := commits(); got != "2" {
 		t.Fatalf("commits after a change = %q", got)

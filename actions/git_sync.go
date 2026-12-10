@@ -3,6 +3,7 @@ package actions
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,6 +27,13 @@ import (
 // exportSubdir is where documents land inside the export directory.
 var exportSubdir = filepath.Join("docs", "context")
 
+const exportManifestFile = ".context-atlas-export.json"
+
+type exportManifest struct {
+	ProjectSlug string   `json:"project_slug"`
+	Files       []string `json:"files"`
+}
+
 // ExportSummary says what an export did.
 type ExportSummary struct {
 	Directory string
@@ -48,11 +56,65 @@ func exportDirectory(dir string) (string, error) {
 		return "", reject(http.StatusUnprocessableEntity, "git_export_path", "The git export path must not contain '..'.")
 	}
 
-	return filepath.Clean(dir), nil
+	cleaned := filepath.Clean(dir)
+	if root := strings.TrimSpace(os.Getenv("GIT_EXPORT_ROOT")); root != "" {
+		cleanRoot, err := resolveExistingPath(filepath.Clean(root))
+		if err != nil {
+			return "", reject(http.StatusUnprocessableEntity, "git_export_path", "Configured GIT_EXPORT_ROOT is invalid.")
+		}
+		resolvedTarget, err := resolveExistingPath(cleaned)
+		if err != nil {
+			return "", reject(http.StatusUnprocessableEntity, "git_export_path", "The git export path could not be resolved.")
+		}
+		rel, err := filepath.Rel(cleanRoot, resolvedTarget)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", reject(http.StatusUnprocessableEntity, "git_export_path", "The git export path must be inside GIT_EXPORT_ROOT.")
+		}
+	}
+
+	return cleaned, nil
+}
+
+// resolveExistingPath resolves symlinks on the deepest existing ancestor so non-existent leaf
+// directories can still be checked safely against an allowlisted root.
+func resolveExistingPath(p string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(p)
+	if err == nil {
+		return resolved, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p, nil
+	}
+	resolvedParent, err := resolveExistingPath(parent)
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(resolvedParent, filepath.Base(p)), nil
+}
+
+func rejectSymlink(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return reject(http.StatusUnprocessableEntity, "git_export_path", "Export directories must not be symlinks.")
+	}
+
+	return nil
 }
 
 // ExportProjectToDirectory writes the project's formal documents to <dir>/docs/context/<slug>.md and
-// removes exported files whose documents are gone. Simulations and comments are never exported.
+// removes only stale files previously exported by this project (tracked via manifest). Simulations,
+// comments, and pre-existing user-authored files are never touched.
 func ExportProjectToDirectory(ctx context.Context, project *models.Project, targetDir string) (ExportSummary, error) {
 	dir, err := exportDirectory(targetDir)
 	if err != nil {
@@ -63,13 +125,32 @@ func ExportProjectToDirectory(ctx context.Context, project *models.Project, targ
 		return ExportSummary{}, err
 	}
 
+	if err := rejectSymlink(dir); err != nil {
+		return ExportSummary{}, err
+	}
+	docsDir := filepath.Join(dir, "docs")
 	contextDir := filepath.Join(dir, exportSubdir)
+	if err := rejectSymlink(docsDir); err != nil {
+		return ExportSummary{}, err
+	}
+	if err := rejectSymlink(contextDir); err != nil {
+		return ExportSummary{}, err
+	}
 	if err := os.MkdirAll(contextDir, 0o755); err != nil {
 		return ExportSummary{}, err
 	}
 
+	prevManifest, err := readManifest(contextDir)
+	if err != nil {
+		return ExportSummary{}, err
+	}
+	if prevManifest.ProjectSlug != "" && prevManifest.ProjectSlug != project.Slug {
+		return ExportSummary{}, reject(http.StatusConflict, "git_export_path", "This directory is already managed by another project.")
+	}
+
 	summary := ExportSummary{Directory: dir}
 	keep := make(map[string]bool, len(docs))
+	exportedFiles := make([]string, 0, len(docs))
 	for _, doc := range docs {
 		name := doc.Slug + ".md"
 		if _, err := atlas.ValidateFilename(name); err != nil {
@@ -79,10 +160,14 @@ func ExportProjectToDirectory(ctx context.Context, project *models.Project, targ
 			return summary, err
 		}
 		keep[name] = true
+		exportedFiles = append(exportedFiles, name)
 		summary.Written++
 	}
 
-	if summary.Removed, err = removeStaleExports(contextDir, keep); err != nil {
+	if summary.Removed, err = removeStaleManifestExports(contextDir, prevManifest.Files, keep); err != nil {
+		return summary, err
+	}
+	if err := writeManifest(contextDir, exportManifest{ProjectSlug: project.Slug, Files: exportedFiles}); err != nil {
 		return summary, err
 	}
 
@@ -92,6 +177,31 @@ func ExportProjectToDirectory(ctx context.Context, project *models.Project, targ
 	commitExport(ctx, project, dir, &summary)
 
 	return summary, nil
+}
+
+func readManifest(dir string) (exportManifest, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, exportManifestFile))
+	if os.IsNotExist(err) {
+		return exportManifest{}, nil
+	}
+	if err != nil {
+		return exportManifest{}, err
+	}
+	var m exportManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return exportManifest{}, fmt.Errorf("read export manifest: %w", err)
+	}
+
+	return m, nil
+}
+
+func writeManifest(dir string, m exportManifest) error {
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	return writeFileAtomically(dir, exportManifestFile, string(raw)+"\n")
 }
 
 func writeFileAtomically(dir, name, content string) error {
@@ -118,19 +228,27 @@ func writeFileAtomically(dir, name, content string) error {
 	return os.Rename(tmp.Name(), filepath.Join(dir, name))
 }
 
-func removeStaleExports(dir string, keep map[string]bool) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-
+func removeStaleManifestExports(dir string, previous []string, keep map[string]bool) ([]string, error) {
 	var removed []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".md") || keep[name] {
+	for _, name := range previous {
+		if keep[name] {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		if _, err := atlas.ValidateFilename(name); err != nil {
+			continue
+		}
+		target := filepath.Join(dir, name)
+		info, err := os.Lstat(target)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return removed, err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(target); err != nil {
 			return removed, err
 		}
 		removed = append(removed, name)
@@ -143,7 +261,9 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	safeArgs := append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
+	cmd := exec.CommandContext(ctx, "git", safeArgs...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {

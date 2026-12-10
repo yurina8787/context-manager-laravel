@@ -48,6 +48,7 @@ func createDocumentTables(ctx context.Context) error {
 		table.Text("body")
 		table.Timestamp("expires_at")
 		table.ForeignID("promoted_document_id").Nullable().References("documents").NullOnDelete()
+		table.Timestamp("promoted_at").Nullable()
 		authorship(table)
 
 		table.Index("expires_at")

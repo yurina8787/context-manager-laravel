@@ -13,7 +13,7 @@ import (
 // sandboxPolicy gives the page an opaque origin and no network, so untrusted HTML cannot read
 // cookies, reach the parent page or call the admin API even when it is opened in its own tab.
 const sandboxPolicy = "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
-	"connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+	"img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
 
 // Show serves an html document by itself so a sandboxed iframe can display it.
 func Show(r *web.Request) *web.Response {

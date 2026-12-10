@@ -107,7 +107,8 @@ func TestEditorsOwnersAndAdminsResolveAndModerate(t *testing.T) {
 			w.as(user).PostJSON(path+"/"+strconv.FormatInt(note.ID, 10)+"/resolve", map[string]any{"resolved": false}).AssertOK()
 			client.AssertDatabaseHas("document_comments", db.Values{"id": note.ID, "resolved_at": nil, "resolved_by_user_id": nil})
 
-			w.as(user).PatchJSON(path+"/"+strconv.FormatInt(note.ID, 10), map[string]any{"body": "Moderated"}).AssertOK()
+			// Moderators can resolve and remove others' comments, but cannot rewrite another person's words.
+			w.as(user).PatchJSON(path+"/"+strconv.FormatInt(note.ID, 10), map[string]any{"body": "Moderated"}).AssertForbidden()
 			w.as(user).DeleteJSON(path + "/" + strconv.FormatInt(note.ID, 10)).AssertNoContent()
 			client.AssertDatabaseMissing("document_comments", db.Values{"id": note.ID})
 		})

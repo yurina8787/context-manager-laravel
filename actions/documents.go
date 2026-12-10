@@ -134,7 +134,10 @@ func saveDocument(ctx context.Context, by stamp, project *models.Project, input 
 	if err != nil && !db.IsNotFound(err) {
 		return DocumentResult{}, err
 	}
-	if input.ExpectedUpdatedAt != nil && (!found || !sameInstant(existing.UpdatedAt, *input.ExpectedUpdatedAt)) {
+	if found && (input.ExpectedUpdatedAt == nil || !sameInstant(existing.UpdatedAt, *input.ExpectedUpdatedAt)) {
+		return DocumentResult{}, errStale
+	}
+	if !found && input.ExpectedUpdatedAt != nil {
 		return DocumentResult{}, errStale
 	}
 

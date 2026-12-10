@@ -16,10 +16,21 @@ func CreateComment(project *models.Project) auth.Ability[models.User] {
 	return inProject(project, models.ProjectOwner, models.ProjectEditor, models.ProjectViewer)
 }
 
-// UpdateComment lets an author who still belongs to the project edit their own comment,
-// and editors and owners edit anyone's.
+// UpdateComment lets only the comment's author edit its text (while still a member of the project),
+// preventing moderators from rewriting another person's words under their name.
 func UpdateComment(project *models.Project, comment *models.DocumentComment) auth.Ability[models.User] {
-	return authorOrModerator(project, comment)
+	member := inProject(project, models.ProjectOwner, models.ProjectEditor, models.ProjectViewer)
+
+	return func(ctx context.Context, user *models.User) error {
+		if err := member(ctx, user); err != nil {
+			return err
+		}
+		if comment.CreatedByUserID == user.ID {
+			return nil
+		}
+
+		return auth.Deny("Only the comment author can edit its text.")
+	}
 }
 
 func DeleteComment(project *models.Project, comment *models.DocumentComment) auth.Ability[models.User] {

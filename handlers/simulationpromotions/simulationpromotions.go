@@ -1,6 +1,8 @@
 package simulationpromotions
 
 import (
+	"time"
+
 	"go.laravel.com/auth"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -13,11 +15,12 @@ import (
 )
 
 type form struct {
-	Slug     string   `json:"slug"`
-	Category string   `json:"category"`
-	Status   string   `json:"status"`
-	Tags     []string `json:"tags"`
-	Evidence []string `json:"evidence"`
+	Slug              string     `json:"slug"`
+	Category          string     `json:"category"`
+	Status            string     `json:"status"`
+	Tags              []string   `json:"tags"`
+	Evidence          []string   `json:"evidence"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
 }
 
 func (f *form) Rules() validation.Rules {
@@ -45,6 +48,7 @@ func Store(r *web.Request) *web.Response {
 
 	result, err := actions.PromoteSimulation(r, models.CurrentUser(r), &project, &sim, actions.PromoteInput{
 		Slug: form.Slug, Category: form.Category, Status: form.Status, Tags: form.Tags, Evidence: form.Evidence,
+		ExpectedUpdatedAt: form.ExpectedUpdatedAt,
 	})
 	if err != nil {
 		return actions.Respond(err)

@@ -102,10 +102,58 @@ func TestPromotingASimulationNeedsEvidenceAndMakesAFormalDocument(t *testing.T) 
 	client.AssertDatabaseHas("ephemeral_simulations", db.Values{"id": sim.ID, "promoted_document_id": doc.ID})
 	client.AssertDatabaseHas("audit_logs", db.Values{"action": "simulation.promoted", "target_id": strconv.FormatInt(sim.ID, 10)})
 
-	// Promoting twice is a conflict, and the promoted proposal leaves the active list.
+	// Promoting twice is a conflict, and the promoted proposal leaves the active list even if
+	// the promoted formal document is later deleted.
 	w.as(&w.editor).PostJSON(path, map[string]any{"slug": "second-copy", "category": "decision", "status": "active", "evidence": []string{"issue:#4"}}).AssertStatus(409)
 	client.AssertDatabaseCount("documents", 1)
 	w.as(&w.viewer).GetJSON(w.base()+"/simulations").AssertOK().AssertJSONCount("simulations", 0)
+
+	w.as(&w.editor).DeleteJSON(w.base() + "/docs/checkout-decision").AssertNoContent()
+	w.as(&w.viewer).GetJSON(w.base()+"/simulations").AssertOK().AssertJSONCount("simulations", 0)
+	w.as(&w.editor).PostJSON(path, map[string]any{"slug": "resurrected", "category": "decision", "status": "active", "evidence": []string{"issue:#4"}}).AssertStatus(409)
+}
+
+func TestPromotingOntoAnExistingSlugRequiresExpectedUpdatedAt(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	existing := w.createDoc(t, "checkout-decision", map[string]any{"title": "Original"})
+	sim := w.simulate(t, "idea")
+	path := w.base() + "/simulations/" + strconv.FormatInt(sim.ID, 10) + "/promote"
+
+	// Promoting without expectedUpdatedAt must not silently clobber an existing formal document.
+	w.as(&w.editor).PostJSON(path, map[string]any{
+		"slug": "checkout-decision", "category": "decision", "status": "active", "evidence": []string{"issue:#4"},
+	}).AssertStatus(409)
+	client.AssertDatabaseHas("documents", db.Values{"slug": "checkout-decision", "title": "Original"})
+
+	// Passing the current expectedUpdatedAt allows an intentional replacement.
+	w.as(&w.editor).PostJSON(path, map[string]any{
+		"slug": "checkout-decision", "category": "decision", "status": "active", "evidence": []string{"issue:#4"},
+		"expectedUpdatedAt": existing.UpdatedAt.UTC().Format(time.RFC3339Nano),
+	}).AssertCreated().AssertJSONPath("document.title", sim.Title)
+}
+
+func TestSimulationRawHTMLIsServedInATightSandbox(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	mdSim := w.simulate(t, "md-idea")
+	htmlSim, err := actions.CreateSimulation(client.Context(), &w.editor, &w.project, actions.SimulationInput{
+		Slug: "html-idea", Title: "HTML Proposal", Format: "html", Body: "<h1>Sim Mock</h1>",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	htmlPath := w.base() + "/simulations/" + strconv.FormatInt(htmlSim.ID, 10) + "/raw-html"
+	mdPath := w.base() + "/simulations/" + strconv.FormatInt(mdSim.ID, 10) + "/raw-html"
+	w.as(&w.outsider).Get(htmlPath).AssertNotFound()
+	w.as(&w.viewer).Get(mdPath).AssertNotFound()
+
+	res := w.as(&w.viewer).Get(htmlPath).AssertOK().AssertSee("<h1>Sim Mock</h1>")
+	wantPolicy := "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+	if got := res.Header.Values("Content-Security-Policy"); len(got) != 1 || got[0] != wantPolicy {
+		t.Fatalf("Content-Security-Policy = %q, want exactly %q", got, wantPolicy)
+	}
 }
 
 func TestAnExpiredSimulationCannotBePromoted(t *testing.T) {

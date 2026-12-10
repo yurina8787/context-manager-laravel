@@ -92,7 +92,7 @@ func ListActiveSimulations(ctx context.Context, actor *models.User, project *mod
 	return model.Query[models.Simulation]().
 		Where("project_id", "=", project.ID).
 		Where("expires_at", ">", date.Now(ctx).UTC()).
-		WhereNull("promoted_document_id").
+		WhereNull("promoted_at").
 		OrderBy("id").
 		Get(ctx)
 }
@@ -133,16 +133,18 @@ func DeleteSimulation(ctx context.Context, actor *models.User, project *models.P
 
 // PromoteInput is the decision a person records when a proposal becomes a fact.
 type PromoteInput struct {
-	Slug       string
-	Category   string
-	Status     string
-	Tags       []string
-	Evidence   []string
-	ViaPATName string
+	Slug              string
+	Category          string
+	Status            string
+	Tags              []string
+	Evidence          []string
+	ExpectedUpdatedAt *time.Time
+	ViaPATName        string
 }
 
-// PromoteSimulation turns a live proposal into a formal document. The simulation keeps a
-// link to the document so it leaves the active list.
+// PromoteSimulation turns a live proposal into a formal document. The simulation keeps
+// promoted_at and a link to the document so it never re-enters the active list even if the
+// formal document is later deleted.
 func PromoteSimulation(ctx context.Context, actor *models.User, project *models.Project, sim *models.Simulation, input PromoteInput) (DocumentResult, error) {
 	if err := authorize(ctx, actor, policies.PromoteSimulation(project)); err != nil {
 		return DocumentResult{}, err
@@ -161,13 +163,14 @@ func PromoteSimulation(ctx context.Context, actor *models.User, project *models.
 		}
 
 		by := stampFor(ctx, actor, input.ViaPATName)
-		if current.PromotedDocumentID != nil || !current.ExpiresAt.After(by.At) {
+		if current.PromotedAt != nil || current.PromotedDocumentID != nil || !current.ExpiresAt.After(by.At) {
 			return DocumentResult{}, errSimulationClosed
 		}
 
 		doc := DocumentInput{
 			Slug: input.Slug, Title: current.Title, Summary: current.Summary, Category: input.Category, Status: input.Status,
 			Format: current.Format, Tags: input.Tags, Evidence: input.Evidence, Body: current.Body,
+			ExpectedUpdatedAt: input.ExpectedUpdatedAt,
 		}
 		normalizeDocument(&doc)
 		if err := validateFact(doc); err != nil {
@@ -178,7 +181,10 @@ func PromoteSimulation(ctx context.Context, actor *models.User, project *models.
 		if err != nil {
 			return DocumentResult{}, err
 		}
-		values := db.Values{"promoted_document_id": result.Document.ID, "updated_by_user_id": by.UserID, "updated_by_name": by.Name, "updated_at": by.At}
+		values := db.Values{
+			"promoted_document_id": result.Document.ID, "promoted_at": by.At,
+			"updated_by_user_id": by.UserID, "updated_by_name": by.Name, "updated_at": by.At,
+		}
 		if err := model.Update(ctx, &current, values); err != nil {
 			return DocumentResult{}, err
 		}

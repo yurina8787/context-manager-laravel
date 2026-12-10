@@ -42,13 +42,19 @@ func TestMarkdownAndHTMLDocumentsAreSavedAndReturnTheAtlas(t *testing.T) {
 		AssertJSONCount("atlas.atlas.layers.system.entities", 1).
 		AssertJSONPath("atlas.project.slug", w.project.Slug)
 
-	w.as(&w.editor).PostJSON(w.base()+"/docs", factBody("checkout-mock", map[string]any{
+	created := w.as(&w.editor).PostJSON(w.base()+"/docs", factBody("checkout-mock", map[string]any{
 		"category": "mockup", "format": "html", "body": "<!doctype html><h1>Mock</h1>",
-	})).AssertCreated().AssertJSONPath("document.format", "html")
+	})).AssertCreated().AssertJSONPath("document.format", "html").JSON[map[string]any]()
+	updatedAt := created["document"].(map[string]any)["updated_at"].(string)
 
-	// The same slug updates in place.
-	w.as(&w.editor).PostJSON(w.base()+"/docs", factBody("checkout-mock", map[string]any{"category": "mockup", "format": "html", "title": "Renamed"})).
-		AssertOK().AssertJSONPath("document.title", "Renamed")
+	// Updating an existing slug without expectedUpdatedAt is refused to prevent silent clobbering.
+	w.as(&w.editor).PostJSON(w.base()+"/docs", factBody("checkout-mock", map[string]any{"category": "mockup", "format": "html", "title": "Silent overwrite"})).
+		AssertStatus(409)
+
+	// Passing the current expectedUpdatedAt updates in place.
+	w.as(&w.editor).PostJSON(w.base()+"/docs", factBody("checkout-mock", map[string]any{
+		"category": "mockup", "format": "html", "title": "Renamed", "expectedUpdatedAt": updatedAt,
+	})).AssertOK().AssertJSONPath("document.title", "Renamed")
 
 	client.AssertDatabaseCount("documents", 2)
 	client.AssertDatabaseHas("audit_logs", db.Values{"action": "document.created"})
@@ -101,7 +107,9 @@ func TestTheServerStampsAuthorsAndTimes(t *testing.T) {
 
 	// An update keeps the creator and moves only the updater and the time.
 	client.Travel(2 * time.Hour)
-	w.as(&w.owner).PostJSON(w.base()+"/docs", factBody("checkout-flow", map[string]any{"title": "Changed", "created_by_name": "Mallory"})).AssertOK()
+	w.as(&w.owner).PostJSON(w.base()+"/docs", factBody("checkout-flow", map[string]any{
+		"title": "Changed", "created_by_name": "Mallory", "expectedUpdatedAt": doc.UpdatedAt.UTC().Format(time.RFC3339Nano),
+	})).AssertOK()
 	updated, _ := db.SelectOne[models.Document](client.Context(), "select * from documents where slug = ?", "checkout-flow")
 	if updated.CreatedByName != w.editor.Name || updated.CreatedByUserID != w.editor.ID || !updated.CreatedAt.Equal(doc.CreatedAt) {
 		t.Fatalf("creation details changed: %+v", updated)
@@ -183,7 +191,7 @@ func TestRawHTMLIsServedInATightSandbox(t *testing.T) {
 	w.as(&w.viewer).Get(w.base() + "/docs/missing/raw-html").AssertNotFound()
 
 	res := w.as(&w.viewer).Get(w.base() + "/docs/mock-screen/raw-html").AssertOK().AssertSee("<h1>Mock</h1>")
-	wantPolicy := "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+	wantPolicy := "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
 	if got := res.Header.Values("Content-Security-Policy"); len(got) != 1 || got[0] != wantPolicy {
 		t.Fatalf("Content-Security-Policy = %q, want exactly %q", got, wantPolicy)
 	}

@@ -80,6 +80,9 @@ func docInput(slug string, extra map[string]any) actions.DocumentInput {
 		Status: body["status"].(string), Format: body["format"].(string), Tags: body["tags"].([]string),
 		Evidence: body["evidence"].([]string), Body: body["body"].(string),
 	}
+	if ts, ok := body["expectedUpdatedAt"].(time.Time); ok {
+		input.ExpectedUpdatedAt = &ts
+	}
 
 	return input
 }
