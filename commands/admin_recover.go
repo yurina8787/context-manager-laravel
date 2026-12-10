@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"strings"
 
 	"go.laravel.com/console"
 	"go.laravel.com/model"
@@ -31,7 +32,8 @@ func (c *AdminRecover) Run(ctx context.Context, out *console.Console) error {
 		return errors.New("the --email option is required")
 	}
 
-	user, err := model.Query[models.User]().Where("email", "=", c.email).First(ctx)
+	email := strings.ToLower(strings.TrimSpace(c.email))
+	user, err := model.Query[models.User]().Where("email", "=", email).First(ctx)
 	if err != nil {
 		return errors.New("no user has that email address")
 	}

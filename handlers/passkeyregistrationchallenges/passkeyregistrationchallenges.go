@@ -1,13 +1,11 @@
 package passkeyregistrationchallenges
 
 import (
-	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/actions"
-	"app/models"
 	"app/services"
 )
 
@@ -21,7 +19,7 @@ type form struct {
 func (f *form) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(255)),
-		rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[models.User]()),
+		rule.Field(&f.Email, rule.Required, rule.Email),
 	)
 }
 

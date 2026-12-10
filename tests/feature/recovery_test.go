@@ -15,7 +15,8 @@ import (
 
 func TestAnAdminIssuesAOneTimeRecoveryLinkThatReplacesTheOldPasskeys(t *testing.T) {
 	client := tests.New(t)
-	_, oldKey := registeredUser(t, client, "ada@example.com")
+	oldBrowser, oldKey := registeredUser(t, client, "ada@example.com")
+	oldBrowser.Get("/projects").AssertOK()
 	admin := newAdmin(t, client)
 	ada, err := db.SelectOne[models.User](client.Context(), "select * from users where email = ?", "ada@example.com")
 	if err != nil {
@@ -39,6 +40,9 @@ func TestAnAdminIssuesAOneTimeRecoveryLinkThatReplacesTheOldPasskeys(t *testing.
 	ch := browser.PostJSON("/passkeys/recover/challenge", map[string]any{"token": token}).AssertOK()
 	response := newKey.create(t, ch.JSON[map[string]any]())
 	browser.PostJSON("/passkeys/recover/verify", response).AssertOK().AssertAuthenticated()
+	browser.Get("/projects").AssertOK()
+	// Prior sessions on other/stolen devices must be invalidated immediately after recovery.
+	oldBrowser.Get("/projects").AssertRedirect("/login")
 
 	client.AssertDatabaseCount("passkeys", 1)
 	login(t, client.NewBrowser(), newKey).AssertOK()

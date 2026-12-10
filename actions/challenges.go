@@ -72,7 +72,7 @@ func consumeChallenge(ctx context.Context, flow, challenge string) (challengeSta
 		return challengeState{}, nil, ErrChallengeUnavailable
 	}
 
-	res, err := db.Exec(ctx, "delete from webauthn_challenges where id = ? and expires_at > ?", id, time.Now().UTC())
+	res, err := db.Exec(ctx, "delete from webauthn_challenges where id = ? and flow = ? and expires_at > ?", id, flow, time.Now().UTC())
 	if err != nil {
 		return challengeState{}, nil, err
 	}

@@ -120,6 +120,7 @@ func lockedOwners(ctx context.Context, projectID int64) ([]int64, error) {
 	return model.Query[models.ProjectMember]().
 		Where("project_id", "=", projectID).
 		Where("role", "=", models.ProjectOwner).
+		OrderBy("id").
 		LockForUpdate().
 		Pluck[int64](ctx, "user_id")
 }
@@ -172,7 +173,7 @@ func ChangeProjectMemberRole(ctx context.Context, actor *models.User, project *m
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		current, err := model.Find[models.ProjectMember](ctx, member.ID)
+		current, err := model.Query[models.ProjectMember]().LockForUpdate().Find(ctx, member.ID)
 		if err != nil {
 			return err
 		}
@@ -206,7 +207,7 @@ func RemoveProjectMember(ctx context.Context, actor *models.User, project *model
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		current, err := model.Find[models.ProjectMember](ctx, member.ID)
+		current, err := model.Query[models.ProjectMember]().LockForUpdate().Find(ctx, member.ID)
 		if err != nil {
 			return err
 		}

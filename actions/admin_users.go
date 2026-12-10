@@ -22,6 +22,7 @@ func activeAdminsLocked(ctx context.Context) ([]int64, error) {
 		Where("system_role", "=", models.RoleAdmin).
 		Where("status", "=", models.StatusActive).
 		WhereNull("suspended_at").
+		OrderBy("id").
 		LockForUpdate().
 		Pluck[int64](ctx, "id")
 }
@@ -40,7 +41,7 @@ func UpdateUser(ctx context.Context, actor *models.User, target models.User, cha
 	}
 
 	return db.TransactionValue(ctx, func(ctx context.Context) (models.User, error) {
-		current, err := model.Find[models.User](ctx, target.ID)
+		current, err := model.Query[models.User]().LockForUpdate().Find(ctx, target.ID)
 		if err != nil {
 			return models.User{}, err
 		}
@@ -70,15 +71,23 @@ func UpdateUser(ctx context.Context, actor *models.User, target models.User, cha
 			}
 		}
 
-		values := db.Values{"system_role": role, "status": status}
-		switch {
-		case status == models.StatusSuspended && current.Status != models.StatusSuspended:
-			values["suspended_at"] = time.Now().UTC()
-		case status == models.StatusActive:
-			values["suspended_at"] = nil
+		values := db.Values{}
+		if change.SystemRole != nil {
+			values["system_role"] = role
 		}
-		if err := model.Update(ctx, &current, values); err != nil {
-			return models.User{}, err
+		if change.Status != nil {
+			values["status"] = status
+			switch {
+			case status == models.StatusSuspended && current.Status != models.StatusSuspended:
+				values["suspended_at"] = time.Now().UTC()
+			case status == models.StatusActive:
+				values["suspended_at"] = nil
+			}
+		}
+		if len(values) > 0 {
+			if err := model.Update(ctx, &current, values); err != nil {
+				return models.User{}, err
+			}
 		}
 
 		for _, entry := range userChangeEntries(actor, old, current) {

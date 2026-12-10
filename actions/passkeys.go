@@ -262,7 +262,7 @@ func DeletePasskey(ctx context.Context, user models.User, passkey *models.Passke
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		ids, err := model.Query[models.Passkey]().Where("user_id", "=", user.ID).LockForUpdate().Pluck[int64](ctx, "id")
+		ids, err := model.Query[models.Passkey]().Where("user_id", "=", user.ID).OrderBy("id").LockForUpdate().Pluck[int64](ctx, "id")
 		if err != nil {
 			return err
 		}

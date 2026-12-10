@@ -22,6 +22,26 @@ func TestEveryHTMLResponseRestrictsIframeNavigation(t *testing.T) {
 	client.Get("/missing").AssertNotFound().AssertHeader("Content-Security-Policy", "frame-src 'self' about:")
 }
 
+func TestInertiaResponsesEncryptBrowserHistory(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+
+	res := client.ActingAs(&user).Get("/projects").AssertOK()
+	if !strings.Contains(res.Body, "&quot;encryptHistory&quot;:true") &&
+		!strings.Contains(res.Body, `"encryptHistory":true`) {
+		t.Fatalf("expected Inertia page payload to enable encryptHistory")
+	}
+}
+
+func TestRegistrationChallengeDoesNotEnumerateExistingEmailsWhileInviteOnly(t *testing.T) {
+	client := tests.New(t)
+	existing := client.Create(factories.User)
+
+	// Both an existing email and an unknown email receive 403 when invite-only is active.
+	registerChallenge(client, existing.Email, "", "").AssertForbidden()
+	registerChallenge(client, "nobody@example.com", "", "").AssertForbidden()
+}
+
 func TestJSONResponsesDoNotCarryTheHTMLPolicy(t *testing.T) {
 	client := tests.New(t)
 	res := client.PostJSON("/passkeys/login/challenge", nil).AssertOK()

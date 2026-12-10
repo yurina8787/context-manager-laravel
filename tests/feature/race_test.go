@@ -130,6 +130,89 @@ func TestOnlyOneOfSixteenConcurrentReplaysOfALoginResponseSucceeds(t *testing.T)
 	}
 }
 
+func TestConcurrentLastAdminDemotionLeavesAtLeastOneActiveAdmin(t *testing.T) {
+	ctx := openFileDB(t)
+	a := createUser(ctx, t, "admin-a@example.com", true)
+	b := createUser(ctx, t, "admin-b@example.com", true)
+
+	var succeeded atomic.Int32
+	var wg sync.WaitGroup
+	memberRole := models.RoleMember
+	wg.Go(func() {
+		if _, err := actions.UpdateUser(ctx, &a, b, actions.UserChange{SystemRole: &memberRole}); err == nil {
+			succeeded.Add(1)
+		}
+	})
+	wg.Go(func() {
+		if _, err := actions.UpdateUser(ctx, &b, a, actions.UserChange{SystemRole: &memberRole}); err == nil {
+			succeeded.Add(1)
+		}
+	})
+	wg.Wait()
+
+	if succeeded.Load() != 1 {
+		t.Fatalf("succeeded=%d, want exactly 1 demotion", succeeded.Load())
+	}
+	remaining, err := model.Query[models.User]().
+		Where("system_role", "=", models.RoleAdmin).
+		Where("status", "=", models.StatusActive).
+		WhereNull("suspended_at").
+		Count(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("remaining active admins=%d, want 1", remaining)
+	}
+}
+
+func TestConcurrentLastProjectOwnerRemovalLeavesAtLeastOneOwner(t *testing.T) {
+	ctx := openFileDB(t)
+	a := createUser(ctx, t, "owner-a@example.com", false)
+	b := createUser(ctx, t, "owner-b@example.com", false)
+
+	project, err := actions.CreateProject(ctx, &a, actions.ProjectInput{Name: "Race Atlas", AccentColor: "#2563eb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberB, err := actions.AddProjectMember(ctx, &a, &project, actions.MemberInput{Email: b.Email, Role: models.ProjectOwner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberA, err := model.Query[models.ProjectMember]().Where("project_id", "=", project.ID).Where("user_id", "=", a.ID).First(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var succeeded atomic.Int32
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := actions.RemoveProjectMember(ctx, &a, &project, &memberB); err == nil {
+			succeeded.Add(1)
+		}
+	})
+	wg.Go(func() {
+		if err := actions.RemoveProjectMember(ctx, &b, &project, &memberA); err == nil {
+			succeeded.Add(1)
+		}
+	})
+	wg.Wait()
+
+	if succeeded.Load() != 1 {
+		t.Fatalf("succeeded=%d, want exactly 1 owner removal", succeeded.Load())
+	}
+	remaining, err := model.Query[models.ProjectMember]().
+		Where("project_id", "=", project.ID).
+		Where("role", "=", models.ProjectOwner).
+		Count(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 1 {
+		t.Fatalf("remaining project owners=%d, want 1", remaining)
+	}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)

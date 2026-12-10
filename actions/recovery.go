@@ -173,13 +173,20 @@ func FinishRecovery(ctx context.Context, wa *webauthn.WebAuthn, src Source, body
 		now := time.Now().UTC()
 		res, err := db.Exec(ctx,
 			"update passkey_recovery_tokens set used_at = ?, updated_at = ? "+
-				"where id = ? and used_at is null and revoked_at is null and expires_at > ?",
-			now, now, data.TokenID, now)
+				"where id = ? and user_id = ? and used_at is null and revoked_at is null and expires_at > ?",
+			now, now, data.TokenID, user.ID, now)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return ErrRecoveryUnavailable
+		}
+
+		// Rotate the unmatchable password fingerprint so all prior sessions on other devices
+		// (database or redis) are invalidated immediately on their next request.
+		rotated := "!recovered:" + NewToken()
+		if err := model.Update(ctx, &user, db.Values{"password": rotated}); err != nil {
+			return err
 		}
 
 		replaced, err := db.Exec(ctx, "delete from passkeys where user_id = ?", user.ID)
