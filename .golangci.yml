@@ -1,0 +1,129 @@
+version: '2'
+
+run:
+    timeout: 5m
+
+linters:
+    default: none
+    enable:
+        - bodyclose
+        - depguard
+        - errcheck
+        - govet
+        - ineffassign
+        - revive
+        - staticcheck
+        - unused
+
+    settings:
+        depguard:
+            rules:
+                atlas-pure:
+                    list-mode: lax
+                    files:
+                        - '**/internal/atlas/**'
+                        - '!$test'
+                    deny:
+                        - pkg: 'go.laravel.com'
+                          desc: 'internal/atlas must remain pure domain logic with zero framework dependencies'
+                        - pkg: 'app/models'
+                          desc: 'internal/atlas must not depend on database models'
+                        - pkg: 'app/handlers'
+                          desc: 'internal/atlas must not depend on HTTP handlers'
+                        - pkg: 'app/actions'
+                          desc: 'internal/atlas must not depend on application actions'
+                        - pkg: 'app/policies'
+                          desc: 'internal/atlas must not depend on authorization policies'
+                        - pkg: 'app/services'
+                          desc: 'internal/atlas must not depend on application services'
+                        - pkg: 'app/commands'
+                          desc: 'internal/atlas must not depend on console commands'
+                        - pkg: 'app/authguard'
+                          desc: 'internal/atlas must not depend on authentication guards'
+                        - pkg: 'app/mcpserver'
+                          desc: 'internal/atlas must not depend on the MCP server adapter'
+                        - pkg: 'app/routes'
+                          desc: 'internal/atlas must not depend on routing'
+                        - pkg: 'app/bootstrap'
+                          desc: 'internal/atlas must not depend on bootstrap'
+                        - pkg: 'database/sql'
+                          desc: 'internal/atlas must not perform database I/O'
+                        - pkg: 'io/ioutil'
+                          desc: 'internal/atlas must not perform filesystem I/O'
+                        - pkg: 'net'
+                          desc: 'internal/atlas must not perform network I/O'
+                        - pkg: 'net/http'
+                          desc: 'internal/atlas must not perform HTTP I/O'
+                        - pkg: 'os'
+                          desc: 'internal/atlas must not perform OS or filesystem I/O'
+                        - pkg: 'syscall'
+                          desc: 'internal/atlas must not invoke OS syscalls'
+
+                policies-isolated:
+                    list-mode: lax
+                    files:
+                        - '**/policies/**'
+                        - '!$test'
+                    deny:
+                        - pkg: 'app/handlers'
+                          desc: 'policies must not depend on HTTP handlers'
+                        - pkg: 'app/actions'
+                          desc: 'policies must not depend on application actions'
+                        - pkg: 'app/commands'
+                          desc: 'policies must not depend on console commands'
+                        - pkg: 'app/mcpserver'
+                          desc: 'policies must not depend on the MCP server adapter'
+                        - pkg: 'app/routes'
+                          desc: 'policies must not depend on routing'
+                        - pkg: 'app/bootstrap'
+                          desc: 'policies must not depend on bootstrap'
+
+                handlers-no-direct-atlas-io:
+                    list-mode: lax
+                    files:
+                        - '**/handlers/**'
+                        - '!$test'
+                    deny:
+                        - pkg: 'app/internal/atlas'
+                          desc: 'handlers must delegate atlas operations to actions/ instead of importing internal/atlas directly'
+                        - pkg: 'database/sql'
+                          desc: 'handlers must not use raw database/sql; delegate to actions/ and go.laravel.com/db'
+                        - pkg: 'os'
+                          desc: 'handlers must not perform direct OS/filesystem I/O; delegate to actions/ or services/'
+                        - pkg: 'app/commands'
+                          desc: 'handlers must not depend on console commands'
+                        - pkg: 'app/routes'
+                          desc: 'handlers must not depend on routing'
+                        - pkg: 'app/bootstrap'
+                          desc: 'handlers must not depend on bootstrap'
+
+        revive:
+            rules:
+                - name: blank-imports
+                - name: context-as-argument
+                - name: context-keys-type
+                - name: dot-imports
+                - name: error-return
+                - name: error-strings
+                - name: error-naming
+                - name: increment-decrement
+                - name: var-declaration
+                - name: range
+                - name: receiver-naming
+                - name: time-naming
+                - name: unexported-return
+                - name: indent-error-flow
+                - name: errorf
+                - name: unreachable-code
+
+    exclusions:
+        generated: lax
+        paths:
+            - ^node_modules/
+            - ^storage/
+            - ^public/
+            - ^vendor/
+
+formatters:
+    enable:
+        - gofmt
