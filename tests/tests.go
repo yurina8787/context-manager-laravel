@@ -26,6 +26,8 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 		"SMS_SENDER":           "log",
 		"WORKFLOW_STORE":       "memory",
 	}
+	// Default tests to in-memory SQLite unless DATABASE_URL is explicitly
+	// provided in the process environment (e.g. CI / PostgreSQL parity runs).
 	if os.Getenv("DATABASE_URL") == "" {
 		env["DATABASE_URL"] = "sqlite:storage/database.sqlite"
 	}

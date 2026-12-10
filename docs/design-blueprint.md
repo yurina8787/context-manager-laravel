@@ -46,7 +46,7 @@
    - `origin` は完全一致検証、`challenge` は暗号学的乱数（>= 32 bytes）・短 TTL（例: 5 分）・**検証時に原子的消費（単一使用）**。
    - `userVerification`: `"preferred"` または `"required"`（パスキー単要素ログイン時は `UV` フラグ検証と `signCount` 逆行検知＝クローン警告/拒否を実装）。
 3. **Laravel for Go `v0.3.0` 仕様**（`go.laravel.com@v0.3.0/docs`）
-   - 認証: `auth.Session[models.User]{}`（Web）、`auth.Via(apitokens.User)`（Stateless Bearer Request Guard）、`models.Users` による停止ユーザー排除（`WhereNull("suspended_at")`）。
+   - 認証: `auth.Session[models.User]{}`（Web）、`auth.Via(authguard.APIToken)`（Stateless Bearer Request Guard）、`models.Users` による停止ユーザー排除（`WhereNull("suspended_at")`）。
    - 認可: `policies/` に `auth.Ability[models.User]` 関数を集約、`auth.Authorize(r, ...)` / `auth.Can(r, ...)`、テナント秘匿時は `auth.DenyAsNotFound()`（404）。
    - レート制限: `middleware.ThrottlePerMinute(...)` + `rate.Check` / `rate.Hit`（DB/Redis キャッシュバックエンド）。
    - Inertia v3: `inertia.RenderPage(...)` によるコンパイル時型安全 Props、`EncryptHistory: true` + `inertia.ClearHistory(r)`、Persistent Layout。
@@ -79,7 +79,7 @@ flowchart TD
     GitFS["Git Repo / Local docs/context/*.md (Optional Sync Target)"]
 
     Browser -->|"HTTPS + Session Cookie + CSRF (Inertia/JSON)"| App
-    Browser -->|"srcdoc or isolated route (no allow-same-origin)"| Sandbox
+    Browser -->|"GET .../raw-html (HTTP CSP, standard; srcdoc only for unsaved draft preview)"| Sandbox
     Agent -->|"MCP stdio (./app mcp --token ...) or Streamable HTTP + Bearer PAT"| App
     App -->|"go.laravel.com/model + transactions"| DB
     App -->|"FS Watcher / Git Sync Worker (jobs/)"| GitFS
@@ -91,7 +91,9 @@ flowchart TD
 flowchart LR
     subgraph Entry["Entrypoints (Thin Adapters)"]
         WebH["handlers/* (Inertia Web & JSON API)"]
-        McpC["commands/mcp.go (MCP stdio Server)"]
+        McpH["handlers/mcp/ (Streamable HTTP MCP, Stateless)"]
+        McpC["commands/mcp.go (MCP stdio + main.go fd1->fd2 guard)"]
+        McpShared["mcpserver/ (Shared MCP Tool Registry)"]
         CliC["commands/admin_bootstrap.go (CLI)"]
     end
 
@@ -107,9 +109,11 @@ flowchart LR
     end
 
     WebH --> Pol
-    McpC --> Pol
+    McpH --> McpShared
+    McpC --> McpShared
+    McpShared --> Pol
     WebH --> Act
-    McpC --> Act
+    McpShared --> Act
     CliC --> Act
     Act --> Pol
     Act --> WebAuthnSvc
@@ -134,8 +138,8 @@ flowchart LR
 | **パスキー認証（WebAuthn Ceremony）** | Go Laravel WebAuthn Service + Handlers | `services/passkey.go`, `handlers/passkeyregistrations/`, `handlers/passkeylogins/` | フロントは `@simplewebauthn/browser` による WebAuthn API 呼び出しのみ。検証・状態判定は 100% サーバー所有 |
 | **招待・自由登録トグル・初期管理者起動** | Go Laravel Actions + Models | `actions/invitations.go`, `actions/settings.go`, `commands/admin_bootstrap.go` | UI 非表示だけで制御しない。`challenge` 発行と `verify` 両方で `actions` が強制 |
 | **RBAC・認可判定（全経路統一）** | Go Laravel Policies | `policies/` | Handler / API / MCP のどこにも `if user.Role == ...` を直書き禁止。必ず `policies.*` 経由 |
-| **PAT（MCP/CLI トークン）認証** | Go Laravel Request Guard | `authguard/apitoken.go` | MCP / API で独自トークン検証を書かない |
-| **永続化・楽観ロック・監査ログ** | Go Laravel Models + Actions | `models/`, `database/migrations/`, `actions/audit.go` | すべての書き込みはトランザクション内で `expected_updated_at` 検査＋監査ログ記録 |
+| **PAT（MCP/CLI トークン）認証** | Go Laravel Request Guard | `authguard/apitoken.go` | MCP（stdio の都度再検証含む）/ API で独自トークン検証を書かず必ず `authguard.ResolveToken` を共有 |
+| **永続化・楽観ロック・監査ログ** | Go Laravel Models + Actions | `models/`, `database/migrations/`, `actions/audit.go` | すべての書き込みはトランザクション内で `expected_updated_at` 検査＋監査ログ記録（例外：拒否・クローン検知等の失敗イベントはロールバック後も残すため `db.Outside` で記録） |
 | **Markdown / Frontmatter / ER 2 レイヤー計算 / 診断** | 純粋 Go ドメインエンジン | `internal/atlas/` | TypeScript 側で ER 座標計算やリンク切れ判定を再実装しない（React はサーバー算出済み JSON を描画するのみ） |
 | **FS 監視・Git 同期・ライブ通知** | Go Laravel Jobs / Reverb / SSE | `jobs/sync_project.go`, `services/watcher.go` | フロントからの直接 FS/Git 操作なし |
 | **MCP サーバー（AI エージェント窓口）** | Go MCP Command + Streamable HTTP | `commands/mcp.go`, `handlers/mcp/` | ビジネスロジックを持たず、必ず `authguard` → `policies` → `actions` へ委譲 |
@@ -192,15 +196,18 @@ context-manager-laravel/
 │   ├── projectmembers/              # Store, Update, Destroy
 │   ├── documents/                   # Show, Store(Upsert), Destroy
 │   ├── documentrawhtml/             # Show(標準 HTML サンドボックス配信: HTTP CSP ヘッダ付き)
+│   ├── mcp/                         # Handler(Streamable HTTP MCP: Stateless + auth.Via + AttachPAT)
 │   ├── adminsettings/               # Edit, Update(招待制⇄自由登録トグル)
 │   ├── admininvitations/            # Index, Store, Destroy(失効)
 │   ├── admininvitationresends/      # Store(再送)
 │   ├── adminusers/                  # Index, Update(ロール/承認/停止)
 │   ├── adminpasskeyrecoveries/      # Store(再登録リンク発行)
 │   └── adminauditlogs/              # Index
+├── mcpserver/
+│   └── server.go                    # stdio / Streamable HTTP 共通の MCP ツール登録＋PAT 再検証ミドルウェア
 ├── commands/
 │   ├── admin_bootstrap.go           # 初回管理者ブートストラップコマンド
-│   └── mcp.go                       # `./app mcp` (stdio MCP サーバー、PAT で同一 Policy 実行)
+│   └── mcp.go                       # `./app mcp` (stdio MCP サーバー、main.go の fd 1→2 隔離＋mcpserver 共有)
 ├── services/
 │   ├── services.go                  # DI コンテナ（WebAuthn 設定、Watcher、Git Sync）
 │   └── passkey.go                   # github.com/go-webauthn/webauthn ラッパー
@@ -238,7 +245,7 @@ stateDiagram-v2
     state "ユーザー登録フロー" as RegFlow {
         [*] --> ChallengeReq : POST /register/challenge
         ChallengeReq --> Rejected403 : 招待制かつ有効招待なし / 失効・期限切れ・使用済
-        ChallengeReq --> ChallengeIssued : 単一使用 challenge 保存 (TTL 5分, session/DB)
+        ChallengeReq --> ChallengeIssued : 単一使用 challenge 保存 (TTL 5分, webauthn_challenges DB)
         ChallengeIssued --> VerifyReq : POST /register/verify (WebAuthn Attestation)
         VerifyReq --> TxLock : DB Transaction 開始
         TxLock --> ConsumedFail : 再検証NG (切替レース/招待消費済/重複Email)
@@ -272,7 +279,7 @@ stateDiagram-v2
    - **検証ポイント 2（`verify` 完了時の DB トランザクション内）**: challenge 発行後に管理者が自由登録を OFF にしてもすり抜けられないよう、トランザクション内で再度 `registration_mode` または招待トークンの原子的消費を検証する。
    - 自由登録ユーザーには常に最小権限（`system_role = 'member'`、プロジェクト所属なし）のみ付与。
 3. **WebAuthn Ceremony の厳格検証**:
-   - `challenge` はサーバー側セッションへ保存し、**`r.Session().Pull` により 1 回の `verify` 試行で原子的に即消費（成功・失敗問わず再利用禁止）**。`go-webauthn` の `Timeouts.*.Enforce = true` を必須化する。
+   - `challenge` は **`webauthn_challenges` テーブルへ保存し、`DELETE FROM webauthn_challenges WHERE id = ? AND expires_at > ?`（`RowsAffected == 1`）による真の原子的単一消費**を行う（`Timeout: 5m`、`Timeouts.*.Enforce = true` 必須）。`r.Session().Pull` 単体は同一 Cookie の並行リクエストおよび `cookie` セッションドライバでのリプレイを防げず、`0/0` 同期パスキー（iCloud 等）のリプレイ耐性も弱いため、DB 条件付き DELETE を採用し、さらに本番起動時 (`services.New`) で `SESSION_DRIVER=cookie` を拒否して `database` / `redis` に限定する。
    - `rpId` / `rpOrigins` は `.env` の `WEBAUTHN_RP_ID`, `WEBAUTHN_RP_ORIGINS` から読み込み、`services.New` で起動時バリデーション。
    - `signCount`: `go-webauthn` は `CloneWarning` のみでエラーを返さないため、登録済みパスキーの `sign_count > 0` かつ応答の `sign_count <= stored_sign_count` の明示検査＋`UPDATE passkeys SET sign_count = ? WHERE id = ? AND sign_count < ?` の二重防御でログインを拒否し、`db.Outside` で監査ログに `passkey.clone_detected` を記録する（`0/0` の同期パスキーは許容）。
    - **ローカル開発の HTTPS 制約**: W3C 仕様により `http://localhost:<port>` は特例で WebAuthn 動作可。`127.0.0.1` や LAN IP は不可のため、開発ガイド・`.env.example` は `http://localhost:8000` を標準とし、本番・LAN 利用時はリバースプロキシ（Caddy 等）による HTTPS 終端を必須化。
@@ -320,8 +327,8 @@ stateDiagram-v2
 1. ユーザーはパスキーログイン済みの Web 設定画面で PAT を発行（例: `scopes: ["atlas:read", "docs:write"]`、`project_ids: [1, 3]`、`expires_at: 30日`）。
 2. トークン形式は `ctxm_<prefix8>_<secret32>`。DB には `token_prefix` と `SHA-256(token)` のみ保存。
 3. **2 通りの MCP 接続モード**がいずれも同一の `authguard` + `policies/` を通過：
-   - **ローカル stdio モード（単独・CLI 既定）**: `./app mcp --token-env CONTEXT_ATLAS_TOKEN`（`main.go` で `fd 1 → fd 2` 隔離＋`LongRunning() bool { return true }`＋`tools/call` ごとの PAT 再検証ミドルウェアを必須化。**コールドスタート中央値 14.44 ms・ウォーム読取 653 µs**）。
-   - **チーム共有・Web サーバー併用モード（Streamable HTTP / API）**: `POST /api/mcp` に `StreamableHTTPOptions{Stateless: true}` を採用し、`auth.Via(authguard.APIToken)` + `authguard.AttachPAT{}`（`laravel.OnceFor` メモ化）で検証して同一の `policies/` と `actions/` を実行（**ウォーム読取 828 µs**、`Follow AI` リアルタイム通知と SQLite 競合回避に最適）。
+   - **ローカル stdio モード（単独・CLI 既定）**: `./app mcp --token-env CONTEXT_ATLAS_TOKEN`（`main.go` で `fd 1 → fd 2` 隔離＋`LongRunning() bool { return true }`＋`tools/call` ごとに **`authguard.ResolveToken` を共有して PAT の失効・期限・対象ユーザーの `suspended_at`・現在ロールを再読込検証**するミドルウェアを必須化。**コールドスタート中央値 14.44 ms・ウォーム読取 653 µs**）。なお別プロセス起動となるため、`context_focus_highlight`（Follow AI）をリアルタイム配信するには後述の Streamable HTTP を使うか、Redis / Reverb / DB 経由のプロセス間ブローカーが必要。
+   - **チーム共有・Web サーバー併用モード（Streamable HTTP / API）**: `POST /api/mcp` に `StreamableHTTPOptions{Stateless: true}` を採用し、`auth.Via(authguard.APIToken)` + `authguard.AttachPAT{}`（`laravel.OnceFor` メモ化）で検証して同一の `policies/` と `actions/` を実行（**ウォーム読取 828 µs**、Web サーバー内 SSE/イベントブローカーと直結でき `Follow AI` と SQLite 競合回避に最適）。
 4. **権限積集合（Intersection）ルール**: 実効権限 = `ユーザーの現在ロール権限 ∩ PAT の scopes ∩ PAT の project_ids`。ユーザーのプロジェクト権限が剥奪された瞬間に既存 PAT でも即アクセス拒否されます。
 
 ---
@@ -436,9 +443,11 @@ Laravel for Go シングルバイナリ構成では、**`internal/atlas` の Go 
 | Web (Auth) | `POST /passkeys/login/challenge` | Guest (Rate Limited) | `{ email? }` → PublicKeyCredentialRequestOptions (Discoverable 対応) |
 | Web (Auth) | `POST /passkeys/login/verify` | Guest (Rate Limited) | Assertion JSON → `signCount` 検査 + Session Regenerate + Redirect |
 | Web (Atlas) | `GET /projects/{project}` | `policies.ViewProject` (404) | Inertia `Projects/Show` (`ContextAtlasSnapshot` + `canEdit`) |
-| Web (HTML) | `GET /projects/{project}/docs/{doc}/raw-html` | `policies.ViewDocument` (404) | `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'` + `nosniff` + `no-referrer` + `no-store` |
+| Web (HTML) | 全 Web HTML レスポンス (`m.Web` 共通ミドルウェア) | 全ルート適用 | `Content-Security-Policy: frame-src 'self' about:`（Inertia 画面遷移後も全ページで iframe 外部遷移を遮断） |
+| Web (HTML) | `GET /projects/{project}/docs/{doc}/raw-html` | `policies.ViewDocument` (404) | `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'` + `nosniff` + `no-referrer` + `no-store` |
 | Web (Admin) | `PATCH /admin/settings` | `policies.ManageSettings` (403) | `{ registration_mode: "invite_only" \| "open_signup" }` + Audit |
 | Web (Admin) | `POST /admin/invitations` | `policies.ManageInvitations` (403) | `{ email, system_role, project_id?, project_role? }` → 招待 URL (1回のみ表示) |
+| API / MCP | `POST /api/mcp` (Streamable HTTP MCP) | `auth.Via(authguard.APIToken)` + `authguard.AttachPAT` | `StreamableHTTPOptions{Stateless: true}`、Cookie 単体送信は `401` 拒否 |
 | API / MCP | `context_list_projects` / `GET /api/v1/projects` | `authguard.APIToken` + `ViewProject` | 閲覧可能プロジェクト一覧 |
 | API / MCP | `context_get_atlas` / `GET /api/v1/projects/{project}/atlas` | `atlas:read` + `ViewProject` | `ContextAtlasSnapshot`（`layers.data` & `layers.system` 含む） |
 | API / MCP | `context_upsert_document` / `PUT /api/v1/projects/{project}/documents/{slug}` | `docs:write` + `UpsertDocument` | `expectedUpdatedAt` 楽観ロック対応 (`409` on conflict) |
@@ -470,18 +479,20 @@ Laravel for Go シングルバイナリ構成では、**`internal/atlas` の Go 
    />
    ```
    - `GET /projects/{project}/docs/{doc}/raw-html`（`policies.ViewDocument` で文書単位認可）は以下の HTTP ヘッダを必ず返却します：
-     - `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'`
+     - `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'`
      - `X-Content-Type-Options: nosniff`
      - `Referrer-Policy: no-referrer`
      - `Cache-Control: no-store`
-   - `allow-same-origin` を **絶対に付与しない** ことで、`iframe` 内の `window.origin` は `null`（Opaque Origin）になります。HTTP ヘッダ側にも `sandbox allow-scripts` を付与しているため、専用 URL を直接新規タブで開いた場合も Cookie 読取・管理 API `fetch` が遮断されます。
-   - **未保存ドラフトの即時プレビュー用途に限り** `srcDoc` を補助利用してよいものとしますが、その場合も DOCTYPE 直後（文書先頭）へ同一ポリシーの `<meta http-equiv="Content-Security-Policy">` を挿入します。
-2. **Cookie / CSRF 強化**:
+   - `sandbox` 属性は厳密に `"allow-scripts"` のみとし、`allow-same-origin` / `allow-forms` / `allow-popups` / `allow-downloads` / `allow-modals` / `allow-top-navigation` 等を一切付与しない（E2E / コンポーネントテストで属性値を固定検証し、親ページ側に iframe からの `message` イベントを信頼するリスナーを置かない）。HTTP ヘッダ側にも `sandbox allow-scripts` を付与しているため、専用 URL を直接新規タブで開いた場合も Cookie 読取・管理 API `fetch` が遮断されます。
+   - **未保存ドラフトの即時プレビュー用途に限り** `srcDoc` を補助利用してよいものとしますが、その場合も DOCTYPE 直後（文書先頭）へ同一ポリシーの `<meta http-equiv="Content-Security-Policy">` を挿入します（注意：将来アプリ本体へ厳しい `script-src` CSP を追加した場合、`srcDoc` へ継承されプレビュー内インラインスクリプトが停止する可能性がある）。
+2. **Cookie / CSRF 強化と不変条件**:
    - セッション Cookie は `HttpOnly; SameSite=Lax`（HTTPS 本番は `Secure`）。
    - 全状態変更ルート（`POST`/`PUT`/`PATCH`/`DELETE`）は Laravel 標準 `ValidateCSRFToken` を必須化（opaque origin からのリクエストは `Sec-Fetch-Site: cross-site` かつ Cookie 非送信で遮断）。
+   - **不変条件**: 状態を変更する `GET` ルートは一切作成しない（`frame-src 'self'` 下で iframe が同一オリジンの任意 `GET` URL へ遷移しても状態変更を起こさせないため。追加防御として非 `raw-html` ルートで `Sec-Fetch-Dest: iframe` かつ `Sec-Fetch-Site: cross-site` を拒否するミドルウェア、および長期的な別オリジン／サブドメイン配信への拡張パスを維持）。
 3. **ネットワーク / 外部通信および `location.href` 遷移の遮断**:
    - CSP の `default-src 'none'; connect-src 'none'` により `fetch` / XHR / WebSocket / `<img>` 等による外部・同一オリジン通信をブラウザレベルで遮断します（Phase 0 実測で `sandbox` 単体ではネットワーク通信を止められず CSP が必須であることを確認済）。
-   - さらに Phase 0 実測で判明した **`iframe` 内の `location.href` 遷移による外部持ち出し対策** として、アプリ本体ページのレスポンスへ `Content-Security-Policy: frame-src 'self' about:` を付与し、`iframe` からの外部遷移を構造的に遮断します。
+   - さらに Phase 0 実測で判明した **`iframe` 内の `location.href` 遷移による外部持ち出し対策** として、**`m.Web` の共通ミドルウェアで全 HTML レスポンスへ `Content-Security-Policy: frame-src 'self' about:` を付与**します（Inertia の SPA 遷移では初回読込ページの CSP が継続するため、ワークスペース画面単独への付与では他ページからの遷移時に抜け穴になる）。Phase 1/2 の E2E で「別画面から Inertia 遷移後に HTML モックを開いても外部遷移が遮断される」ことを必須検証します。
+   - **受容する残存リスク**: WebRTC（ICE 等）は `connect-src` の対象外のため閲覧者の IP・時刻が外部へ到達し得るが、Cookie・親 DOM・管理 API・他文書データには一切アクセス不能であるため Phase 1–3 では受容リスクとして記録する。
 
 ---
 
@@ -512,7 +523,14 @@ Laravel for Go シングルバイナリ構成では、**`internal/atlas` の Go 
 
 ### 8.1 Phase 0 実測結果と確定設計（Issue #2 完了記録・2026-12-10）
 
-4 論点すべてを独立ワークツリー上の自動テスト・実ブラウザ E2E・ベンチマークで実測し、全項目 PASS を確認しました（使い捨て検証コードは本番ブランチへ一切残していません）。
+4 論点すべてを独立ワークツリー上の自動テスト・実ブラウザ E2E・ベンチマークで実測し、全項目 PASS を確認しました。使い捨て検証コードは本番ブランチ (`feat/issue-2-phase0-spikes` / `main`) へ一切残さず、第三者が再現検証できるよう不変のアーカイブタグとしてリポジトリに保存しています：
+
+| 論点 | アーカイブタグ | コミット SHA | 検証コマンド結果 |
+| --- | --- | --- | --- |
+| 1. WebAuthn + Inertia + CDP | `spike/issue-2/1-webauthn` | `439b8c26122bb5e890d452014e64d66677c1d1ad` | `go test -race -count=3 ./...` (18 件) PASS / Chrome CDP E2E `8/8` × 3 PASS |
+| 2. MCP stdio vs Streamable HTTP | `spike/issue-2/2-mcp` | `c2d504b6499daeaeabd2f135180c7718a559715f` | `go test -race ./...` (5 件) + 10 cold / 50 warm benchmark PASS |
+| 3. 3 ペイン + ER + HTML サンドボックス | `spike/issue-2/3-ui-sandbox` | `b3ebc13d5ff39064d86cbe4483f0cb0466486046` | `go test -race` + `vp check` + Chromium E2E `27/27` × 3 PASS |
+| 4. 純粋 Go `internal/atlas` 実コーパス | `spike/issue-2/4-atlas` | `be1d05c3925623ae0ddc2e02ad9bb24a5fb1cb89` | `go test -race -v ./internal/atlas/...` (5 件) + 3x bench PASS |
 
 #### 論点 1: Go WebAuthn (`go-webauthn v0.18.2`) + Inertia v3 + Playwright CDP 仮想認証器
 - **検証結果**: Go 機能テスト 18 件（`go test -race -count=3 ./...`）PASS、実 Chrome 159 + Playwright CDP（`WebAuthn.enable` / `addVirtualAuthenticator`）E2E 8/8 PASS（連続 3 回）。
@@ -523,11 +541,11 @@ Laravel for Go シングルバイナリ構成では、**`internal/atlas` の Go 
   - `signCount` 逆行検知: 保存値 `11` に対し受信値 `3` で `403` 拒否＋`audit_logs` に `passkey.clone_detected` 記録、セッション未発行。
 - **Phase 1 (#3) へ引き継ぐ必須実装規約**:
   1. `go-webauthn` はクローン検知でエラーを返さず `CloneWarning=true` を立てるのみ。必ず `stored > 0 && received <= stored` の明示検査＋`UPDATE passkeys SET sign_count = ? WHERE id = ? AND sign_count < ?` の二重防御を実装する（`0/0` の同期パスキーは許容）。
-  2. `Timeouts.*.Enforce = true` を必ず設定する（未設定だと `SessionData.Expires` がゼロ値になる）。
-  3. チャレンジは専用テーブル不要で `r.Session().Pull` による原子的単一消費を採用する。拒否イベントの監査ログはトランザクションロールバックで消えないよう `db.Outside` で記録する。
+  2. `Timeout: 5m` と `Timeouts.*.Enforce = true` を必ず設定する（未設定だと `SessionData.Expires` がゼロ値になる）。
+  3. スパイクでは `r.Session().Pull` で単一リクエスト消費を確認したが、クロスモデルレビュー（Opus 5.5）の指摘を受け、本番 Phase 1 では **`webauthn_challenges` DB テーブル＋条件付き `DELETE ... WHERE id = ? AND expires_at > ?`（`RowsAffected == 1`）** で同一 Cookie 並行送信および `0/0` 同期パスキーのリプレイまで構造的に遮断する。併せて `services.New` 起動時に `SESSION_DRIVER=cookie` を拒否し、`database` / `redis` を必須化する。拒否イベントの監査ログはトランザクションロールバックで消えないよう `db.Outside` で記録する。
   4. `auth.Login` は内部でセッション ID を再生成する。フロントエンドは Inertia v3 の `useHttp` で JSON ceremony を呼び（`403`/`409` は `HttpResponseError` の `error.response.data` を解釈）、成功後に `router.visit` で遷移する。
   5. CDP には `WebAuthn.setSignCount` が存在しないため、クローン検知 E2E は `getCredentials` → `removeCredential` → `addCredential`（低 `signCount` 指定）で再現する。
-  6. 初期スキャフォールドの `users.password` は `NOT NULL` のため、Phase 1 のマイグレーションで nullable 化または不要列整理を行う。なお PostgreSQL 実機での `RefreshDatabase`・同時更新パリティは CI / PostgreSQL 環境で必ず追加検証する。
+  6. 初期スキャフォールドの `users.password` は `NOT NULL` のため、Phase 1 のマイグレーションで nullable 化または不要列整理を行う。なお PostgreSQL 実機での `RefreshDatabase`・同時更新パリティは CI / PostgreSQL 環境（`DATABASE_URL=postgres://... go test -race ./...`）で必ず追加検証する。
 
 #### 論点 2: MCP 接続トポロジー比較（`./app mcp` stdio vs `POST /api/mcp` Streamable HTTP + Bearer PAT）
 - **使用 SDK**: 公式 `github.com/modelcontextprotocol/go-sdk v1.9.1`。両トポロジーで同一の `authguard` → `policies/` → `actions/` を共有実行し、`go test -race ./...` 全 PASS。
@@ -543,11 +561,11 @@ Laravel for Go シングルバイナリ構成では、**`internal/atlas` の Go 
 
 - **確定した MCP 起動方式（推奨案）**:
   - **ローカル単独・CLI エージェント既定**: **方式 A（`./app mcp --token-env CONTEXT_ATLAS_TOKEN` stdio）**。コールドスタート `14.44 ms`・ウォーム読取 `0.65 ms` でポート管理不要。
-  - **チーム共有・リモート・Web サーバー併用時（`Follow AI` リアルタイムハイライト含む）**: **方式 B（`POST /api/mcp` Streamable HTTP、`StreamableHTTPOptions{Stateless: true}`）**。stdio とのウォームレイテンシ差は `+0.18 ms` 程度で、SQLite マルチプロセス書込競合を避けつつ Web サーバーのインプロセス SSE/イベントブローカーと直結できる。
+  - **チーム共有・リモート・Web サーバー併用時（`Follow AI` リアルタイムハイライト含む）**: **方式 B（`POST /api/mcp` Streamable HTTP、`StreamableHTTPOptions{Stateless: true}`）**。stdio とのウォームレイテンシ差は `+0.18 ms` 程度で、SQLite マルチプロセス書込競合を避けつつ Web サーバーのインプロセス SSE/イベントブローカーと直結できる（stdio プロセスから `context_focus_highlight` を即時配信する場合は Redis / Reverb / DB 経由のプロセス間ブローカーが必要）。
 - **Phase 1–3 (#6) へ引き継ぐ必須実装規約**:
   1. `LOG_CHANNEL=stdout` 時に `go.laravel.com` の `slog` が `os.Stdout` を汚染して JSON-RPC を壊すことを再現確認済み。`main.go` で `mcp` サブコマンド起動時に `laravel.Run()` より前で `fd 1` を複製して `IOTransport` へ渡し、`fd 1 → fd 2` へリダイレクトする（併せて `c.Input` / `c.Stdout()` は使わない）。
-  2. `commands.MCP` は `LongRunning() bool { return true }` を実装し、さらに `server.AddReceivingMiddleware` で `tools/call` ごとに PAT 失効・期限を再検証する。
-  3. Streamable HTTP は `go-sdk` の stateful モードが初回 `initialize` の `context.Context` を固定してしまうため **`Stateless: true` を必須**とする。`auth.Via` は `r.Context()` を書き換えられないため、`laravel.OnceFor` で解決をメモ化した `authguard.APIToken` と直後の `authguard.AttachPAT{}` ミドルウェアを必ず組で適用する。
+  2. `commands.MCP` は `LongRunning() bool { return true }` を実装し、さらに `server.AddReceivingMiddleware` で `tools/call` ごとに **`authguard.ResolveToken` を共有して PAT の失効・期限・対象ユーザーの `suspended_at`・現在ロールを再読込検証**する。
+  3. Streamable HTTP は `go-sdk` の stateful モードが初回 `initialize` の `context.Context` を固定してしまうため **`Stateless: true` を必須**とする。`auth.Via` は `r.Context()` を書き換えられないため、`laravel.OnceFor` で解決をメモ化した `authguard.APIToken` と直後の `authguard.AttachPAT{}` ミドルウェアを必ず組で適用する。また `/api/mcp` に Cookie のみ送信して `401` となること、`/api/*` の CORS が過剰開放でないことを feature テストで固定検証する。
 
 #### 論点 3: 3 ペイン可変レイアウト・ER キャンバス・HTML サンドボックス 3 点攻撃実測
 - **検証結果**: `npm run types:check` / `npm run check` / `go vet ./...` / `go test -race ./...` (新規 6 件) / 実 Chromium Playwright E2E **27/27 PASS**（連続 3 回）。
@@ -570,9 +588,12 @@ Laravel for Go シングルバイナリ構成では、**`internal/atlas` の Go 
 | Inertia 遷移込み文書切替（中央値 / p95） | `148–157 ms` / `173–227 ms` | `160–166 ms` / `201–215 ms` | — |
 
 - **確定した HTML 配信方式（推奨案）**:
-  - **標準方式：方式 B（専用ルート `GET /projects/{project}/docs/{doc}/raw-html` + HTTP CSP ヘッダ）**。文書本体の文字列加工に依存せず HTTP ヘッダで強制でき、直接 URL を開いた場合も保護され、Inertia props を肥大化させず文書単位認可と整合する（体感速度も `srcDoc` と同等）。
+  - **標準方式：方式 B（専用ルート `GET /projects/{project}/docs/{doc}/raw-html` + HTTP CSP ヘッダ）**。文書本体の文字列加工に依存せず HTTP ヘッダで強制でき、直接 URL を開いた場合も保護され、Inertia props を肥大化させず文書単位認可と整合する（体感速度も `srcDoc` と同等）。ヘッダには `form-action 'none'; base-uri 'none'; frame-ancestors 'self'` も併記する。
   - **補助方式：方式 A（`srcDoc` + 先頭 meta CSP）**は未保存編集中のライブプレビュー用途のみに限定する。
-  - **実測で判明した追加防御（必須）**: `sandbox` 単体ではネットワーク通信を遮断できないため CSP 必須。さらに `iframe` 内の `location.href` 遷移による外部持ち出しを防ぐため、**アプリ本体ページに `Content-Security-Policy: frame-src 'self' about:` を必ず付与する**（実測で A/B ともに外部遷移遮断を確認）。
+  - **実測＋クロスモデルレビューで確定した追加防御（必須）**:
+    1. `sandbox` 単体ではネットワーク通信を遮断できないため CSP 必須。`sandbox` 属性値は厳密に `"allow-scripts"` のみとし、自動テストで固定検証する。
+    2. `iframe` 内の `location.href` 遷移による外部持ち出しを防ぐため、**`m.Web` 共通ミドルウェアで全 Web HTML レスポンスに `Content-Security-Policy: frame-src 'self' about:` を付与**する（Inertia 遷移では初回ページの CSP が維持されるため、ワークスペース画面単独ではなく全ページ必須。Phase 1/2 の E2E で他画面からの遷移後遮断も検証する）。
+    3. 状態を変更する `GET` ルートを作らない不変条件を徹底し、親ページに iframe からの `postMessage` を信用する処理は置かない。
 
 #### 論点 4: 純粋 Go `internal/atlas` への実コーパス 8 ファイル投入検証
 - **検証結果**: `go test -race -v ./internal/atlas/...` 5/5 PASS、`go list -f '{{.Imports}}' ./internal/atlas` は標準ライブラリ 9 個（`cmp`, `encoding/json`, `fmt`, `math`, `regexp`, `slices`, `strconv`, `strings`, `time`）のみで外部・FW・IO・OS 依存 **0 件**（`go/parser` AST テスト通過）。
