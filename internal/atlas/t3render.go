@@ -297,9 +297,10 @@ func writeLayerSVG(b *strings.Builder, layer AtlasLayerGraph) {
 		for i, field := range ent.Fields {
 			fy := cardHeaderH + float64(i)*cardRowH + 17
 			keyTag := ""
-			if field.Key == "pk" {
+			switch field.Key {
+			case "pk":
 				keyTag = "PK "
-			} else if field.Key == "fk" {
+			case "fk":
 				keyTag = "FK "
 			}
 			fmt.Fprintf(b, "          <text x=\"12\" y=\"%.0f\" class=\"field-name\">%s%s</text>\n",
