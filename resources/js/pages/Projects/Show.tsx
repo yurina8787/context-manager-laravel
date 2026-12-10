@@ -7,11 +7,13 @@ import DocumentModal from '../../features/atlas/DocumentModal';
 import ErCanvas from '../../features/atlas/ErCanvas';
 import FollowAIBanner from '../../features/atlas/FollowAIBanner';
 import HtmlSandboxFrame from '../../features/atlas/HtmlSandboxFrame';
+import KanbanBoard from '../../features/atlas/KanbanBoard';
 import LeftIndexPane from '../../features/atlas/LeftIndexPane';
 import MarkdownStage, { extractMermaidBlocks } from '../../features/atlas/MarkdownStage';
 import MermaidDiagram from '../../features/atlas/MermaidDiagram';
 import PromoteSimulationModal from '../../features/atlas/PromoteSimulationModal';
 import RightInspector, { type InspectorTab } from '../../features/atlas/RightInspector';
+import { erLayerOf, nodeSuggestions } from '../../features/atlas/taskLinks';
 import { useFocusHighlight } from '../../features/atlas/useFocusHighlight';
 import { useWorkspaceLayout } from '../../features/atlas/useWorkspaceLayout';
 import { apiJson } from '../../lib/api';
@@ -24,9 +26,10 @@ import type {
     ProjectSummary,
     SharedProps,
     SimulationRecord,
+    TaskRecord,
 } from '../../types';
 
-type StageTab = 'visual' | 'gallery' | 'data-er' | 'system-er' | 'html-mocks';
+type StageTab = 'visual' | 'gallery' | 'data-er' | 'system-er' | 'html-mocks' | 'tasks';
 
 interface Props {
     project: Project;
@@ -35,18 +38,31 @@ interface Props {
     atlas: AtlasSnapshot;
     simulations: SimulationRecord[];
     members: ProjectMember[];
+    tasks: TaskRecord[];
     can: {
         manage: boolean;
         manageMembers: boolean;
         editContent: boolean;
         promoteSimulation: boolean;
         syncGit: boolean;
+        configureGitHub: boolean;
+        syncGitHub: boolean;
         admin: boolean;
     };
     hasGitSync: boolean;
 }
 
-export default function Show({ project, projects, documents, atlas, simulations, can, hasGitSync }: Props) {
+export default function Show({
+    project,
+    projects,
+    documents,
+    atlas,
+    simulations,
+    members,
+    tasks,
+    can,
+    hasGitSync,
+}: Props) {
     const { auth } = usePage<SharedProps>().props;
     const {
         layout,
@@ -76,6 +92,9 @@ export default function Show({ project, projects, documents, atlas, simulations,
     const [promoteModalSim, setPromoteModalSim] = useState<SimulationRecord | null>(null);
     const [syncMessage, setSyncMessage] = useState<string | null>(null);
     const [syncing, setSyncing] = useState(false);
+    // Targets outlined by a task's 1-click jump; an AI highlight takes precedence while it lasts.
+    const [jumpTargets, setJumpTargets] = useState<string[]>([]);
+    const [jumpNonce, setJumpNonce] = useState(0);
     const pendingDocSlugRef = useRef<string | null>(null);
 
     const applyFocusHighlight = useCallback(
@@ -111,6 +130,8 @@ export default function Show({ project, projects, documents, atlas, simulations,
                 setStageTab('system-er');
             } else if (event.view === 'diagram') {
                 setStageTab(event.docId ? 'visual' : 'gallery');
+            } else if (event.view === 'tasks') {
+                setStageTab('tasks');
             } else {
                 setStageTab('visual');
             }
@@ -125,7 +146,7 @@ export default function Show({ project, projects, documents, atlas, simulations,
         project.slug,
         applyFocusHighlight,
     );
-    const highlightedTargets = activeHighlight?.targets ?? [];
+    const highlightedTargets = activeHighlight ? (activeHighlight.targets ?? []) : jumpTargets;
 
     // Sync per-project accent color into CSS custom property immediately.
     useEffect(() => {
@@ -196,7 +217,8 @@ export default function Show({ project, projects, documents, atlas, simulations,
             ((activeSim !== null && activeSim.format === 'html') ||
                 (activeSim === null && activeDoc?.format === 'html'))) ||
         stageTab === 'html-mocks';
-    const effectiveRightHidden = layout.rightCollapsed || activeIsHtml;
+    const stageIsWide = activeIsHtml || stageTab === 'tasks';
+    const effectiveRightHidden = layout.rightCollapsed || stageIsWide;
     const effectiveLeftHidden = !isCompact && layout.leftCollapsed;
 
     function handleSelectDoc(slug: string) {
@@ -204,6 +226,7 @@ export default function Show({ project, projects, documents, atlas, simulations,
         setActiveDocSlug(slug);
         setStageTab('visual');
         setSelectedNode(null);
+        setJumpTargets([]);
         if (isCompact) {
             setDrawerOpen(false);
         }
@@ -231,6 +254,65 @@ export default function Show({ project, projects, documents, atlas, simulations,
         },
         [activeIsHtml, documents],
     );
+
+    const taskNodeSuggestions = useMemo(() => nodeSuggestions(atlas, documents), [atlas, documents]);
+
+    // Opens what a task links to: its ER table or field on the matching layer, otherwise its document
+    // (or the document whose diagram draws the node), with the node outlined and anchored.
+    const handleJumpToTask = useCallback(
+        (task: TaskRecord) => {
+            const node = task.linked_node?.trim() || null;
+            const layer = node ? erLayerOf(atlas, node) : null;
+            let docSlug =
+                task.linked_doc_slug && documents.some((d) => d.slug === task.linked_doc_slug)
+                    ? task.linked_doc_slug
+                    : null;
+            if (!docSlug && node && !layer) {
+                docSlug =
+                    documents.find(
+                        (d) =>
+                            d.format === 'markdown' &&
+                            extractMermaidBlocks(d.body).some((block) => block.code.includes(node)),
+                    )?.slug ?? null;
+            }
+            setActiveSimulationId(null);
+            if (docSlug) {
+                setActiveDocSlug(docSlug);
+            }
+            setStageTab(layer === 'data' ? 'data-er' : layer === 'system' ? 'system-er' : 'visual');
+            setSelectedNode(node);
+            setJumpTargets(node ? [node] : []);
+            setJumpNonce((n) => n + 1);
+            if (node) {
+                setInspectorTab('comments');
+            }
+            if (isCompact) {
+                setDrawerOpen(false);
+            }
+        },
+        [atlas, documents, isCompact, setDrawerOpen],
+    );
+
+    // Diagrams render asynchronously, so wait for the outlined node before scrolling to it.
+    useEffect(() => {
+        if (jumpNonce === 0) {
+            return;
+        }
+        let tries = 0;
+        let timer = 0;
+        const reveal = () => {
+            const target = document.querySelector('[data-testid="pane-center"] [data-ai-highlighted="true"]');
+            if (target) {
+                target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+                return;
+            }
+            if (++tries < 30) {
+                timer = window.setTimeout(reveal, 100);
+            }
+        };
+        timer = window.setTimeout(reveal, 50);
+        return () => window.clearTimeout(timer);
+    }, [jumpNonce]);
 
     async function handleSyncGit() {
         setSyncing(true);
@@ -269,6 +351,7 @@ export default function Show({ project, projects, documents, atlas, simulations,
         { key: 'data-er', label: `DB ER (${atlas.atlas.layers.data.entities.length})` },
         { key: 'system-er', label: `システム構成 (${atlas.atlas.layers.system.entities.length})` },
         { key: 'html-mocks', label: `HTML モック (${htmlDocs.length})` },
+        { key: 'tasks', label: `タスク (Kanban) ${tasks.length}` },
     ];
 
     const activeHtmlMock = selectedHtmlMockSlug
@@ -316,10 +399,10 @@ export default function Show({ project, projects, documents, atlas, simulations,
                             data-testid="toggle-right-pane"
                             aria-pressed={!effectiveRightHidden}
                             onClick={toggleRight}
-                            disabled={activeIsHtml}
+                            disabled={stageIsWide}
                             title={
-                                activeIsHtml
-                                    ? 'HTML 表示中は中央ステージを最大化するため右インスペクタを自動収納しています'
+                                stageIsWide
+                                    ? 'HTML / タスクボード表示中は中央ステージを最大化するため右インスペクタを自動収納しています'
                                     : '右インスペクタ表示切替'
                             }
                             className="rounded-md border border-[var(--ui-border)] bg-transparent px-2 py-1 text-xs font-medium text-[var(--ui-muted-fg)] hover:bg-[var(--ui-secondary)] hover:text-[var(--ui-fg)] disabled:opacity-45"
@@ -697,6 +780,22 @@ export default function Show({ project, projects, documents, atlas, simulations,
                                 onSelectDoc={handleSelectDoc}
                                 onSelectAnchor={handleSelectAnchor}
                                 onSwitchLayer={(l) => setStageTab(l === 'data' ? 'data-er' : 'system-er')}
+                            />
+                        )}
+
+                        {/* Tab 6: Kanban task board */}
+                        {stageTab === 'tasks' && (
+                            <KanbanBoard
+                                project={project}
+                                tasks={tasks}
+                                members={members}
+                                documents={documents}
+                                nodeSuggestions={taskNodeSuggestions}
+                                canEdit={can.editContent}
+                                canConfigureGitHub={can.configureGitHub}
+                                canSyncGitHub={can.syncGitHub}
+                                highlightedTargets={highlightedTargets}
+                                onJump={handleJumpToTask}
                             />
                         )}
 

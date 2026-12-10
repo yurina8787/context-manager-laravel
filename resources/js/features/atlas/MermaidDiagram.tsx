@@ -19,8 +19,10 @@ function ensureMermaidInit() {
     mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
-        secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'themeCSS', 'fontFamily'],
+        secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'themeCSS', 'fontFamily', 'htmlLabels'],
         theme: 'neutral',
+        // HTML labels live in <foreignObject>, which mountSvgSafely strips, so every diagram uses SVG text.
+        htmlLabels: false,
         flowchart: { htmlLabels: false },
     });
     mermaidInitialized = true;

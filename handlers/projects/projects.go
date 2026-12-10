@@ -135,6 +135,10 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	tasks, err := actions.ListProjectTasks(r, user, &project)
+	if err != nil {
+		return actions.Respond(err)
+	}
 
 	can := map[string]bool{}
 	for name, ability := range map[string]auth.Ability[models.User]{
@@ -143,6 +147,8 @@ func Show(r *web.Request) *web.Response {
 		"editContent":       policies.EditProjectContent(&project),
 		"promoteSimulation": policies.PromoteSimulation(&project),
 		"syncGit":           policies.SyncProject(&project),
+		"configureGitHub":   policies.ConfigureGitHubSync(&project),
+		"syncGitHub":        policies.SyncGitHubTasks(&project),
 		"admin":             policies.ManageSettings(),
 	} {
 		if can[name], err = auth.Can(r, ability); err != nil {
@@ -159,6 +165,7 @@ func Show(r *web.Request) *web.Response {
 		"atlas":       snapshot,
 		"simulations": sims,
 		"members":     members,
+		"tasks":       tasks,
 		"can":         can,
 		"hasGitSync":  hasGitSync,
 	})

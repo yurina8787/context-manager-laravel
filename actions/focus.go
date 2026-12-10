@@ -21,7 +21,7 @@ import (
 type FocusHighlightEvent = services.FocusHighlight
 
 // FocusViews are the workspace tabs a highlight can switch to.
-var FocusViews = []string{"document", "diagram", "data", "system"}
+var FocusViews = []string{"document", "diagram", "data", "system", "tasks"}
 
 const (
 	defaultFocusTTL = 60

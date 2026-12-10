@@ -6,6 +6,7 @@ const VIEW_LABELS: Record<FocusHighlightEvent['view'], string> = {
     diagram: '図表',
     data: 'DB ER',
     system: 'システム構成',
+    tasks: 'タスク (Kanban)',
 };
 
 interface FollowAIBannerProps {
