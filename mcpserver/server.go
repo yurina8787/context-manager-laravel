@@ -90,19 +90,12 @@ func authenticated(ctx context.Context, scope string) (agent, error) {
 
 // inProject authenticates the call and finds a project the token and its owner may both reach.
 func inProject(ctx context.Context, scope, slug string) (agent, models.Project, error) {
-	a, err := authenticated(ctx, scope)
+	project, err := actions.FindTokenProject(ctx, scope, slug)
 	if err != nil {
-		return agent{}, models.Project{}, err
-	}
-	project, err := actions.FindProject(ctx, a.user, slug)
-	if err != nil {
-		return agent{}, models.Project{}, err
-	}
-	if err := authguard.AuthorizePAT(ctx, a.pat, scope, project.ID); err != nil {
 		return agent{}, models.Project{}, err
 	}
 
-	return a, project, nil
+	return agent{user: models.CurrentUser(ctx), pat: authguard.PATFrom(ctx)}, project, nil
 }
 
 // failure turns a refusal into a tool error that names its HTTP status, so an agent can tell a

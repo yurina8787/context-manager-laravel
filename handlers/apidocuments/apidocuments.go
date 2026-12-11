@@ -24,18 +24,8 @@ type form struct {
 	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
 }
 
-// writable finds the route's project after checking the token may write documents there.
 func writable(r *web.Request) (models.Project, error) {
-	pat := authguard.PATFrom(r)
-	if err := authguard.AuthorizePAT(r, pat, models.ScopeDocsWrite, 0); err != nil {
-		return models.Project{}, err
-	}
-	project, err := actions.FindProject(r, models.CurrentUser(r), r.PathValue("project"))
-	if err != nil {
-		return models.Project{}, err
-	}
-
-	return project, authguard.AuthorizePAT(r, pat, models.ScopeDocsWrite, project.ID)
+	return actions.FindTokenProject(r, models.ScopeDocsWrite, r.PathValue("project"))
 }
 
 // Update creates the document or merges the given fields into it, signed "{user} (via {token})".
