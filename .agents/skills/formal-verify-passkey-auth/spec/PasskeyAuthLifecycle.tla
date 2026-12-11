@@ -167,7 +167,7 @@ LoginCommit(w) ==
                /\ signCount' = loginRecv[w]
                /\ loginPc' = [loginPc EXCEPT ![w] = "succeeded"]
                /\ counterLoginSuccessCount' = counterLoginSuccessCount + 1
-               /\ loginSucceededWithDeletedCred' = loginSucceededWithDeletedCred
+               /\ loginSucceededWithDeletedCred' = (loginSucceededWithDeletedCred \/ (loginCred[w] \notin passkeys))
                /\ loginSucceededWhileSuspended' = (loginSucceededWhileSuspended \/ (userStatus = "suspended"))
            ELSE
                /\ loginPc' = [loginPc EXCEPT ![w] = "rejected"]
@@ -179,8 +179,9 @@ LoginCommit(w) ==
                    recoverySucceededWhileSuspended, addSucceededWhileSuspended>>
 
 -----------------------------------------------------------------------------
-(* 3. DeletePasskey: actions/passkeys.go L259-278
- *    1 トランザクション内で LockForUpdate() して len(ids) <= 1 なら拒否、2 個以上なら削除。
+(* 3. DeletePasskey: actions/passkeys.go DeletePasskey + lockActiveUser
+ *    1 トランザクション内で users 行を LockForUpdate() して active & 非停止 & AuthPassword() 一致を確認し、
+ *    続けて passkeys を LockForUpdate() して len(ids) <= 1 なら拒否、2 個以上なら削除。
  *)
 DeletePasskey(pk) ==
     /\ userStatus = "active"
@@ -195,7 +196,7 @@ DeletePasskey(pk) ==
                    loginSucceededWhileSuspended, recoverySucceededWhileSuspended, addSucceededWhileSuspended>>
 
 -----------------------------------------------------------------------------
-(* 4. FinishAddPasskey ステージ 1: handlers/passkeys/passkeys.go L34 + actions/passkeys.go L205-234
+(* 4. FinishAddPasskey ステージ 1: handlers/passkeys/passkeys.go Store + actions/passkeys.go FinishAddPasskey
  *    セッション認証通過後、トランザクション外で consumeChallenge と CreateCredential を実行。
  *)
 AddPasskeyVerify ==

@@ -308,18 +308,31 @@ func DeletePasskey(ctx context.Context, user models.User, passkey *models.Passke
 	}
 
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		ids, err := model.Query[models.Passkey]().Where("user_id", "=", user.ID).OrderBy("id").LockForUpdate().Pluck[int64](ctx, "id")
+		// Lock the user row before passkeys to match FinishLogin, FinishAddPasskey, FinishRecovery
+		// and UpdateUser; otherwise the audit_logs FK insert takes FOR KEY SHARE on users after
+		// locking passkeys and deadlocks with concurrent logins or recoveries on PostgreSQL.
+		current, err := lockActiveUser(ctx, user.ID)
+		if errors.Is(err, errUserInactive) || db.IsNotFound(err) {
+			return auth.ErrUnauthenticated
+		}
+		if err != nil {
+			return err
+		}
+		if current.AuthPassword() != user.AuthPassword() {
+			return auth.ErrUnauthenticated
+		}
+		ids, err := model.Query[models.Passkey]().Where("user_id", "=", current.ID).OrderBy("id").LockForUpdate().Pluck[int64](ctx, "id")
 		if err != nil {
 			return err
 		}
 		if len(ids) <= 1 {
 			return reject(http.StatusUnprocessableEntity, "passkey", "You cannot delete your last passkey. Add another one first.")
 		}
-		if _, err := db.Exec(ctx, "delete from passkeys where id = ? and user_id = ?", passkey.ID, user.ID); err != nil {
+		if _, err := db.Exec(ctx, "delete from passkeys where id = ? and user_id = ?", passkey.ID, current.ID); err != nil {
 			return err
 		}
 
-		return Record(ctx, Entry{Actor: &user.ID, Action: "passkey.deleted", TargetType: "passkey", TargetID: idString(passkey.ID), Metadata: map[string]any{"name": passkey.Name}})
+		return Record(ctx, Entry{Actor: &current.ID, Action: "passkey.deleted", TargetType: "passkey", TargetID: idString(passkey.ID), Metadata: map[string]any{"name": passkey.Name}})
 	})
 }
 
