@@ -9,7 +9,7 @@ description: "Context Atlas の WebAuthn パスキー認証・追加・削除・
 
 ## カバー範囲と同期コミット
 
-- **最終同期コミット**: `a1e80e68781d9ace955cc9df9ecf8615b07f9f41`
+- **最終同期コミット**: `e4230963e2c784937e13fba3b035f0a2cabb27d1`
 - **モデル**: [`spec/PasskeyAuthLifecycle.tla`](./spec/PasskeyAuthLifecycle.tla) / [`spec/PasskeyAuthLifecycle.cfg`](./spec/PasskeyAuthLifecycle.cfg)
 
 ### 変更検知コマンド
@@ -17,7 +17,7 @@ description: "Context Atlas の WebAuthn パスキー認証・追加・削除・
 まず変更が検証対象ファイルに触れているか確認します。
 
 ```bash
-git diff --stat a1e80e68781d9ace955cc9df9ecf8615b07f9f41 -- \
+git diff --stat e4230963e2c784937e13fba3b035f0a2cabb27d1 -- \
   actions/passkeys.go \
   actions/recovery.go \
   actions/challenges.go \
@@ -35,7 +35,7 @@ git diff --stat a1e80e68781d9ace955cc9df9ecf8615b07f9f41 -- \
 | --- | --- | --- |
 | `actions/passkeys.go`: `FinishLogin`, `actions/challenges.go`: `consumeChallenge` | トランザクション外でチャレンジ消費、active ユーザーおよびパスキー読込、署名検証、`storedSignCount` 比較 | `LoginValidateSync(w)`, `LoginValidateCounter(w)` |
 | `actions/passkeys.go`: `FinishLogin`, `lockActiveUser`, `recordPasskeyUse`, `handlers/passkeylogins/passkeylogins.go`: `Store` | `db.Transaction` 先頭で `users` 行を `LockForUpdate()` して active かつ非停止を再確認。`stored==0 && received==0` は `RowsAffected()==1` 検査、`received>0` は `sign_count < ?` 条件付き更新と `RowsAffected()==1` 検査 | `LoginCommit(w)` |
-| `actions/passkeys.go`: `DeletePasskey`, `handlers/passkeys/passkeys.go`: `Destroy` | 1 トランザクション内で `passkeys` を `LockForUpdate()` し、`len(ids) <= 1` を拒否して削除 | `DeletePasskey(pk)` |
+| `actions/passkeys.go`: `DeletePasskey`, `lockActiveUser`, `handlers/passkeys/passkeys.go`: `Destroy` | 1 トランザクション先頭で `users` 行を `LockForUpdate()` して active、非停止、`current.AuthPassword() == user.AuthPassword()` を再確認し、続けて `passkeys` を `LockForUpdate()` して `len(ids) <= 1` を拒否し削除 | `DeletePasskey(pk)` |
 | `handlers/passkeys/passkeys.go`: `Store`, `actions/passkeys.go`: `FinishAddPasskey` | セッション認証通過後、トランザクション外でチャレンジ消費と `CreateCredential` | `AddPasskeyVerify` |
 | `actions/passkeys.go`: `FinishAddPasskey`, `lockActiveUser` | `db.TransactionValue` 先頭で `users` 行を `LockForUpdate()` し、active かつ非停止、かつ `current.AuthPassword() == user.AuthPassword()` を再確認してから `storePasskey` を実行 | `AddPasskeyCommit` |
 | `actions/recovery.go`: `IssueRecovery` | 1 トランザクション内で既存未使用トークン失効と新規発行を実行 | `IssueRecovery` |
