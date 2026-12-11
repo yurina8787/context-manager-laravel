@@ -286,3 +286,34 @@ func TestEveryEntryPointEnforcesTheEvidenceLimit(t *testing.T) {
 
 	client.AssertDatabaseEmpty("documents")
 }
+
+// Web and MCP accepted any number of evidence entries before the cap reached them, so stored
+// documents may hold more. They stay editable as long as an update does not add entries.
+func TestLegacyDocumentsOverTheEvidenceLimitStayEditable(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	token, _ := issuePAT(t, client, &w.editor, "writer", allScopes)
+	legacy := make([]string, actions.MaxEvidenceEntries+1)
+	for i := range legacy {
+		legacy[i] = "file:src/" + strconv.Itoa(i) + ".go"
+	}
+	docs := map[string]models.Document{}
+	for _, slug := range []string{"legacy-rest", "legacy-mcp", "legacy-web"} {
+		doc := w.createDoc(t, slug, nil)
+		if err := model.Update(client.Context(), &doc, db.Values{"evidence": db.NewJSON(legacy)}); err != nil {
+			t.Fatal(err)
+		}
+		docs[slug] = doc
+	}
+
+	bearer(client, token).PutJSON("/api/v1/projects/"+w.project.Slug+"/documents/legacy-rest", map[string]any{"body": "# Updated\n"}).AssertOK()
+	mustCall(t, connectMCP(t, client, token), "context_upsert_document", map[string]any{"project": w.project.Slug, "slug": "legacy-mcp", "body": "# Updated\n"})
+
+	web := docs["legacy-web"]
+	w.as(&w.editor).PostJSON(w.base()+"/docs", factBody("legacy-web", map[string]any{
+		"evidence": append(legacy, "file:src/extra.go"), "expectedUpdatedAt": web.UpdatedAt,
+	})).AssertInvalid("evidence")
+	w.as(&w.editor).PostJSON(w.base()+"/docs", factBody("legacy-web", map[string]any{
+		"evidence": legacy, "expectedUpdatedAt": web.UpdatedAt,
+	})).AssertOK()
+}

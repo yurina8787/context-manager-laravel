@@ -89,15 +89,15 @@ const (
 	MaxEvidenceEntries   = 50
 )
 
-var errBodyTooLong = reject(http.StatusUnprocessableEntity, "body", fmt.Sprintf("The body must not be greater than %d characters.", MaxDocumentBodyChars))
+var (
+	errBodyTooLong     = reject(http.StatusUnprocessableEntity, "body", fmt.Sprintf("The body must not be greater than %d characters.", MaxDocumentBodyChars))
+	errTooMuchEvidence = reject(http.StatusUnprocessableEntity, "evidence", fmt.Sprintf("Provide at most %d evidence entries.", MaxEvidenceEntries))
+)
 
 // validateFact refuses anything that is not a sourced, factual document.
 func validateFact(input DocumentInput) error {
 	if utf8.RuneCountInString(input.Body) > MaxDocumentBodyChars {
 		return errBodyTooLong
-	}
-	if len(input.Evidence) > MaxEvidenceEntries {
-		return reject(http.StatusUnprocessableEntity, "evidence", fmt.Sprintf("Provide at most %d evidence entries.", MaxEvidenceEntries))
 	}
 	errs := atlas.ValidateFactDocument(atlas.Document{
 		ID: input.Slug, Title: input.Title, Category: input.Category, Status: input.Status,
@@ -156,6 +156,11 @@ func saveDocument(ctx context.Context, by stamp, project *models.Project, input 
 	}
 	if !found && input.ExpectedUpdatedAt != nil {
 		return DocumentResult{}, errStale
+	}
+	// Web and MCP once accepted any number of entries, so a stored document may already be over
+	// the cap. It stays editable as long as the update does not add entries.
+	if len(input.Evidence) > MaxEvidenceEntries && (!found || len(input.Evidence) > len(existing.Evidence.V)) {
+		return DocumentResult{}, errTooMuchEvidence
 	}
 
 	action := "document.updated"
