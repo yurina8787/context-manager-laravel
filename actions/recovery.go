@@ -3,6 +3,7 @@ package actions
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -170,6 +171,15 @@ func FinishRecovery(ctx context.Context, wa *webauthn.WebAuthn, src Source, body
 	}
 
 	err = db.Transaction(ctx, func(ctx context.Context) error {
+		current, err := lockActiveUser(ctx, user.ID)
+		if errors.Is(err, errUserInactive) || db.IsNotFound(err) {
+			return ErrRecoveryUnavailable
+		}
+		if err != nil {
+			return err
+		}
+		user = current
+
 		now := time.Now().UTC()
 		res, err := db.Exec(ctx,
 			"update passkey_recovery_tokens set used_at = ?, updated_at = ? "+
