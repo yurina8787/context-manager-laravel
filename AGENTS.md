@@ -29,10 +29,24 @@ This is a full-stack Laravel for Go application with an Inertia + React + TypeSc
 ## Conventions
 
 - Check the installed framework docs first. Never guess Laravel for Go APIs from Laravel PHP or other Go frameworks—use the `writing-laravel-go-apps` skill to locate and read the exact Markdown docs for the installed `go.laravel.com` version.
-- Check sibling files before adding new code and match the application's existing patterns. Be disciplined about creating new folders—organize cleanly by domain, keep a model's authorization policy alongside the model (or in `policies/` if the project uses one), and group small sets of events or listeners together rather than splitting every type into its own file.
+- Check sibling files before adding new code and match the application's existing patterns. Match the *pattern*, not the lines: when you are about to copy a condition, query or check from a sibling, find (or create) the exported helper in the package that owns it and call that instead. Be disciplined about creating new folders—organize cleanly by domain, keep a model's authorization policy alongside the model (or in `policies/` if the project uses one), and group small sets of events or listeners together rather than splitting every type into its own file.
 - Keep handlers lean and resource-oriented, using standard CRUD actions (`Index`, `Show`, `Create`, `Store`, `Edit`, `Update`, `Destroy`). When an operation doesn't fit those verbs, create a focused sub-resource handler package rather than adding custom verb functions to an existing resource.
 - Write expressive, direct, idiomatic Go. Favor clear domain names, short cohesive functions, and shallow structure over layers of indirection (no speculative repositories or abstract wrappers). Use comments sparingly—only for a non-obvious *why*, never to narrate what the code does.
 - Keep tests straightforward and focused on app behavior. Write HTTP feature tests (`client.Get`, `client.Post`, etc.) with subsystem fakes (`queuetest.New`, `mailtest.New`, etc.), and test jobs, listeners, and scheduled logic directly in their own test files. Verify changes with real tests rather than throwaway scripts, and do not test framework behavior itself.
+
+## Rules and what enforces them
+
+Most of these exist because a rule was copied into each new feature and then drifted. Prefer a rule the compiler or a test enforces; add a row here whenever you add one.
+
+| Rule | Enforced by |
+| --- | --- |
+| "Active user" means `models.ActiveUsers()` (queries) or `User.IsActive()` (loaded users), nowhere else | `TestActiveUserRuleLivesOnlyInModels` (`tests/arch/single_source_test.go`) |
+| Input limits and business refusals live in `actions`, so web, REST and MCP all apply them; form rules refer to `actions.Max*` constants | `TestHandlersDoNotBuildRejections`; `TestEveryEntryPointEnforcesTheEvidenceLimit` |
+| Token callers (REST API, MCP) reach a project only through `actions.FindTokenProject` | Compiler: the bare project lookup is unexported |
+| Handlers export only CRUD verbs | `TestHandlersExportOnlyCRUDVerbs` |
+| Handlers never compare roles; authorization lives in `policies/` | `TestHandlersDoNotCheckUserRolesDirectly` |
+| Routes outside the public list sit behind auth middleware | `TestProtectedRoutesRequireAuthMiddleware` |
+| Jobs live in `jobs/`, configuration is read once in `services` (not `os.Getenv` in `actions`) | Not enforced yet — open in Issue #18 |
 
 ## Skills
 
