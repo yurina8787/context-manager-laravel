@@ -10,14 +10,14 @@ import (
 
 func ManageOwnPasskeys() auth.Ability[models.User] {
 	return func(_ context.Context, user *models.User) error {
-		return auth.Allow(isActive(user))
+		return auth.Allow(user.IsActive())
 	}
 }
 
 // DeleteOwnPasskey hides other people's passkeys behind a 404.
 func DeleteOwnPasskey(passkey *models.Passkey) auth.Ability[models.User] {
 	return func(_ context.Context, user *models.User) error {
-		if !isActive(user) || passkey.UserID != user.ID {
+		if !user.IsActive() || passkey.UserID != user.ID {
 			return auth.DenyAsNotFound()
 		}
 

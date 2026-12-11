@@ -91,10 +91,8 @@ func validateTask(ctx context.Context, project *models.Project, input *TaskInput
 
 // canBeAssigned allows active project members and active administrators.
 func canBeAssigned(ctx context.Context, project *models.Project, userID int64) (bool, error) {
-	user, err := model.Query[models.User]().
+	user, err := models.ActiveUsers().
 		Where("id", "=", userID).
-		Where("status", "=", models.StatusActive).
-		WhereNull("suspended_at").
 		First(ctx)
 	if db.IsNotFound(err) {
 		return false, nil

@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
+	"app/authguard"
 	"app/models"
 	"app/policies"
 )
@@ -135,10 +136,8 @@ func AddProjectMember(ctx context.Context, actor *models.User, project *models.P
 	}
 
 	return db.TransactionValue(ctx, func(ctx context.Context) (models.ProjectMember, error) {
-		user, err := model.Query[models.User]().
+		user, err := models.ActiveUsers().
 			Where("email", "=", strings.ToLower(strings.TrimSpace(input.Email))).
-			Where("status", "=", models.StatusActive).
-			WhereNull("suspended_at").
 			First(ctx)
 		if err != nil {
 			if db.IsNotFound(err) {
@@ -254,9 +253,23 @@ func ListViewableProjects(ctx context.Context, actor *models.User) ([]models.Pro
 	return query.Get(ctx)
 }
 
-// FindProject returns the project with the slug when the actor may see it. Otherwise it is a 404,
-// whether or not the project exists.
-func FindProject(ctx context.Context, actor *models.User, slug string) (models.Project, error) {
+// FindTokenProject is how a token-authenticated caller (REST API or MCP) reaches a project: the
+// token needs scope and must reach the project, and its owner must be able to see it. Anything
+// else is a 404, whether or not the project exists.
+func FindTokenProject(ctx context.Context, scope, slug string) (models.Project, error) {
+	pat := authguard.PATFrom(ctx)
+	if err := authguard.AuthorizePAT(ctx, pat, scope, 0); err != nil {
+		return models.Project{}, err
+	}
+	project, err := findProject(ctx, models.CurrentUser(ctx), slug)
+	if err != nil {
+		return models.Project{}, err
+	}
+
+	return project, authguard.AuthorizePAT(ctx, pat, scope, project.ID)
+}
+
+func findProject(ctx context.Context, actor *models.User, slug string) (models.Project, error) {
 	project, err := model.Query[models.Project]().Where("slug", "=", slug).First(ctx)
 	if db.IsNotFound(err) {
 		return models.Project{}, errProjectNotFound

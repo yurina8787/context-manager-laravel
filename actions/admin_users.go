@@ -18,10 +18,8 @@ type UserChange struct {
 }
 
 func activeAdminsLocked(ctx context.Context) ([]int64, error) {
-	return model.Query[models.User]().
+	return models.ActiveUsers().
 		Where("system_role", "=", models.RoleAdmin).
-		Where("status", "=", models.StatusActive).
-		WhereNull("suspended_at").
 		OrderBy("id").
 		LockForUpdate().
 		Pluck[int64](ctx, "id")
@@ -55,7 +53,7 @@ func UpdateUser(ctx context.Context, actor *models.User, target models.User, cha
 			status = *change.Status
 		}
 
-		wasActiveAdmin := current.SystemRole == models.RoleAdmin && current.Status == models.StatusActive && current.SuspendedAt == nil
+		wasActiveAdmin := current.SystemRole == models.RoleAdmin && current.IsActive()
 		if wasActiveAdmin && (role != models.RoleAdmin || status != models.StatusActive) {
 			admins, err := activeAdminsLocked(ctx)
 			if err != nil {

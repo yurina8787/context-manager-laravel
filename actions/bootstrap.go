@@ -21,10 +21,8 @@ func BootstrapAdmin(ctx context.Context, email string) (IssuedInvitation, error)
 	email = strings.ToLower(strings.TrimSpace(email))
 
 	return db.TransactionValue(ctx, func(ctx context.Context) (IssuedInvitation, error) {
-		admins, err := model.Query[models.User]().
+		admins, err := models.ActiveUsers().
 			Where("system_role", "=", models.RoleAdmin).
-			Where("status", "=", models.StatusActive).
-			WhereNull("suspended_at").
 			Count(ctx)
 		if err != nil {
 			return IssuedInvitation{}, err
