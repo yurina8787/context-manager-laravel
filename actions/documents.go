@@ -2,6 +2,7 @@ package actions
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -81,13 +82,22 @@ var factFields = []struct{ prefix, field string }{
 	{"evidence", "evidence"},
 }
 
-// MaxDocumentBodyChars caps document and simulation bodies consistently across web, REST, and MCP.
-const MaxDocumentBodyChars = 1_000_000
+// Limits on what any entry point (web, REST or MCP) may write. Handlers' form rules refer to
+// these constants; the actions enforce them, so a new entry point cannot skip them.
+const (
+	MaxDocumentBodyChars = 1_000_000
+	MaxEvidenceEntries   = 50
+)
+
+var errBodyTooLong = reject(http.StatusUnprocessableEntity, "body", fmt.Sprintf("The body must not be greater than %d characters.", MaxDocumentBodyChars))
 
 // validateFact refuses anything that is not a sourced, factual document.
 func validateFact(input DocumentInput) error {
 	if utf8.RuneCountInString(input.Body) > MaxDocumentBodyChars {
-		return reject(http.StatusUnprocessableEntity, "body", "The body must not be greater than 1000000 characters.")
+		return errBodyTooLong
+	}
+	if len(input.Evidence) > MaxEvidenceEntries {
+		return reject(http.StatusUnprocessableEntity, "evidence", fmt.Sprintf("Provide at most %d evidence entries.", MaxEvidenceEntries))
 	}
 	errs := atlas.ValidateFactDocument(atlas.Document{
 		ID: input.Slug, Title: input.Title, Category: input.Category, Status: input.Status,

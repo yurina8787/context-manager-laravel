@@ -1,7 +1,6 @@
 package apidocuments
 
 import (
-	"net/http"
 	"time"
 
 	"go.laravel.com/web"
@@ -48,9 +47,6 @@ func Update(r *web.Request) *web.Response {
 	form, err := r.Validate[form]()
 	if err != nil {
 		return web.Fail(err)
-	}
-	if form.Evidence != nil && len(*form.Evidence) > 50 {
-		return actions.Respond(&actions.Rejection{Status: http.StatusUnprocessableEntity, Field: "evidence", Message: "Provide at most 50 evidence entries."})
 	}
 	result, err := actions.PartialUpsertDocument(r, models.CurrentUser(r), &project, actions.PartialDocumentInput{
 		Slug: r.PathValue("slug"), Title: form.Title, Summary: form.Summary, Category: form.Category, Status: form.Status,

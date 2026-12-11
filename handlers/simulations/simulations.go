@@ -26,7 +26,7 @@ func (f *form) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Slug, rule.Required, rule.Max(120)),
 		rule.Field(&f.Title, rule.Required, rule.Max(200)),
-		rule.Field(&f.Body, rule.Required, rule.Max(1_000_000)),
+		rule.Field(&f.Body, rule.Required, rule.Max(actions.MaxDocumentBodyChars)),
 	)
 }
 

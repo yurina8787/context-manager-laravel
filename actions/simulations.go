@@ -47,7 +47,7 @@ func validateSimulation(input *SimulationInput) error {
 	case strings.TrimSpace(input.Body) == "":
 		return reject(http.StatusUnprocessableEntity, "body", "A simulation needs a body.")
 	case utf8.RuneCountInString(input.Body) > MaxDocumentBodyChars:
-		return reject(http.StatusUnprocessableEntity, "body", "The body must not be greater than 1000000 characters.")
+		return errBodyTooLong
 	}
 
 	return nil

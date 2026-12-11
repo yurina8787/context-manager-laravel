@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -264,4 +265,24 @@ func TestRESTAndMCPEnforceSameDocumentBodyLimitAsWeb(t *testing.T) {
 	}, "422")
 	client.AssertDatabaseEmpty("documents")
 	client.AssertDatabaseEmpty("ephemeral_simulations")
+}
+
+// The evidence cap once lived only in the REST handler, so the web app and MCP accepted any number.
+func TestEveryEntryPointEnforcesTheEvidenceLimit(t *testing.T) {
+	client := tests.New(t)
+	w := newWorkspace(t, client)
+	token, _ := issuePAT(t, client, &w.editor, "writer", allScopes)
+	tooMany := make([]string, actions.MaxEvidenceEntries+1)
+	for i := range tooMany {
+		tooMany[i] = "file:src/" + strconv.Itoa(i) + ".go"
+	}
+
+	w.as(&w.editor).PostJSON(w.base()+"/docs", factBody("web-evidence", map[string]any{"evidence": tooMany})).AssertInvalid("evidence")
+	bearer(client, token).PutJSON("/api/v1/projects/"+w.project.Slug+"/documents/rest-evidence", map[string]any{
+		"title": "Too much", "category": "spec", "status": "active", "evidence": tooMany,
+	}).AssertInvalid("evidence")
+	session := connectMCP(t, client, token)
+	mustFail(t, session, "context_upsert_document", upsertArgs(w.project.Slug, "mcp-evidence", map[string]any{"evidence": tooMany}), "422")
+
+	client.AssertDatabaseEmpty("documents")
 }

@@ -90,3 +90,22 @@ func TestActiveUserRuleLivesOnlyInModels(t *testing.T) {
 		})
 	}
 }
+
+// The evidence cap was once written as a Rejection in the REST handler only, so the web app and
+// MCP never applied it. A refusal a handler builds itself covers one entry point; put the rule in
+// the action every entry point calls.
+func TestHandlersDoNotBuildRejections(t *testing.T) {
+	root := repoRoot(t)
+	fset := token.NewFileSet()
+
+	for _, path := range walkGoFiles(t, filepath.Join(root, "handlers")) {
+		rel := relPath(t, root, path)
+		ast.Inspect(parseGo(t, fset, path), func(n ast.Node) bool {
+			if lit, ok := n.(*ast.CompositeLit); ok && isSelectorNamed(lit.Type, "Rejection") {
+				t.Errorf("%s:%d: handlers must not build actions.Rejection; enforce the rule inside the action so web, REST and MCP all apply it", rel, fset.Position(lit.Pos()).Line)
+			}
+
+			return true
+		})
+	}
+}
