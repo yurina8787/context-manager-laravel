@@ -26,7 +26,7 @@ func projectRole(ctx context.Context, user *models.User, project *models.Project
 // gets a 404 when they are not a member at all, and a 403 when their role is too low.
 func inProject(project *models.Project, roles ...string) auth.Ability[models.User] {
 	return func(ctx context.Context, user *models.User) error {
-		if !isActive(user) {
+		if !user.IsActive() {
 			return auth.DenyAsNotFound()
 		}
 		if isAdmin(user) {
@@ -58,7 +58,7 @@ func ViewProject(project *models.Project) auth.Ability[models.User] {
 // CreateProject lets every active user start a project; the creator becomes its owner.
 func CreateProject() auth.Ability[models.User] {
 	return func(_ context.Context, user *models.User) error {
-		return auth.Allow(isActive(user))
+		return auth.Allow(user.IsActive())
 	}
 }
 
@@ -84,6 +84,6 @@ func ViewAllProjects() auth.Ability[models.User] {
 // ListProjects lets every active user list the projects they may see.
 func ListProjects() auth.Ability[models.User] {
 	return func(_ context.Context, user *models.User) error {
-		return auth.Allow(isActive(user))
+		return auth.Allow(user.IsActive())
 	}
 }

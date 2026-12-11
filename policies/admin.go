@@ -10,12 +10,8 @@ import (
 	"app/models"
 )
 
-func isActive(user *models.User) bool {
-	return user.Status == models.StatusActive && user.SuspendedAt == nil
-}
-
 func isAdmin(user *models.User) bool {
-	return isActive(user) && user.SystemRole == models.RoleAdmin
+	return user.IsActive() && user.SystemRole == models.RoleAdmin
 }
 
 func adminOnly() auth.Ability[models.User] {

@@ -38,7 +38,7 @@ func IssueRecovery(ctx context.Context, actor *models.User, target models.User) 
 			return IssuedRecovery{}, err
 		}
 	}
-	if target.Status != models.StatusActive || target.SuspendedAt != nil {
+	if !target.IsActive() {
 		return IssuedRecovery{}, reject(http.StatusUnprocessableEntity, "user", "Only active users can recover their passkeys.")
 	}
 
@@ -84,10 +84,8 @@ func findUsableRecovery(ctx context.Context, token string) (*models.PasskeyRecov
 		return nil, nil, err
 	}
 
-	user, err := model.Query[models.User]().
+	user, err := models.ActiveUsers().
 		Where("id", "=", tokens[0].UserID).
-		Where("status", "=", models.StatusActive).
-		WhereNull("suspended_at").
 		First(ctx)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -151,10 +149,8 @@ func FinishRecovery(ctx context.Context, wa *webauthn.WebAuthn, src Source, body
 		return models.User{}, ErrChallengeUnavailable
 	}
 
-	user, err := model.Query[models.User]().
+	user, err := models.ActiveUsers().
 		Where("id", "=", *owner).
-		Where("status", "=", models.StatusActive).
-		WhereNull("suspended_at").
 		First(ctx)
 	if err != nil {
 		return models.User{}, ErrRecoveryUnavailable

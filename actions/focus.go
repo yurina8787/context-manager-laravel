@@ -125,7 +125,7 @@ type FocusFeed struct {
 // CanFollowFocus verifies that userID still belongs to an active, unsuspended user who can view project.
 func CanFollowFocus(ctx context.Context, userID int64, project *models.Project) error {
 	fresh, err := model.Find[models.User](ctx, userID)
-	if db.IsNotFound(err) || (err == nil && (fresh.Status != models.StatusActive || fresh.SuspendedAt != nil)) {
+	if db.IsNotFound(err) || (err == nil && !fresh.IsActive()) {
 		return errProjectNotFound
 	}
 	if err != nil {

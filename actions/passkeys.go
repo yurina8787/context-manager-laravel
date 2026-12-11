@@ -76,7 +76,7 @@ func lockActiveUser(ctx context.Context, userID int64) (models.User, error) {
 	if err != nil {
 		return models.User{}, err
 	}
-	if current.Status != models.StatusActive || current.SuspendedAt != nil {
+	if !current.IsActive() {
 		return models.User{}, errUserInactive
 	}
 
@@ -97,10 +97,8 @@ func FinishLogin(ctx context.Context, wa *webauthn.WebAuthn, src Source, body []
 
 	var loaded *services.PasskeyUser
 	handler := func(_, userHandle []byte) (webauthn.User, error) {
-		user, err := model.Query[models.User]().
+		user, err := models.ActiveUsers().
 			Where("webauthn_handle", "=", services.EncodeHandle(userHandle)).
-			Where("status", "=", models.StatusActive).
-			WhereNull("suspended_at").
 			First(ctx)
 		if err != nil {
 			return nil, err

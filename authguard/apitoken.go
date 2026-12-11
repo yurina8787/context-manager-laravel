@@ -64,7 +64,7 @@ func ResolveToken(ctx context.Context, raw string) (*models.User, *models.Person
 	if err != nil {
 		return nil, nil, err
 	}
-	if user.Status != models.StatusActive || user.SuspendedAt != nil {
+	if !user.IsActive() {
 		return nil, nil, nil
 	}
 

@@ -135,10 +135,8 @@ func AddProjectMember(ctx context.Context, actor *models.User, project *models.P
 	}
 
 	return db.TransactionValue(ctx, func(ctx context.Context) (models.ProjectMember, error) {
-		user, err := model.Query[models.User]().
+		user, err := models.ActiveUsers().
 			Where("email", "=", strings.ToLower(strings.TrimSpace(input.Email))).
-			Where("status", "=", models.StatusActive).
-			WhereNull("suspended_at").
 			First(ctx)
 		if err != nil {
 			if db.IsNotFound(err) {

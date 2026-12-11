@@ -32,6 +32,11 @@ type User struct {
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
+// IsActive is ActiveUsers for a user already loaded: active and not suspended.
+func (u User) IsActive() bool {
+	return u.Status == StatusActive && u.SuspendedAt == nil
+}
+
 func (u User) AuthIdentifier() string {
 	return strconv.FormatInt(u.ID, 10)
 }
